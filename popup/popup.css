@@ -577,7 +577,7 @@ h2 {
     color: var(--md-sys-color-on-surface-variant);
 }
 
-/* The 30s-minimum hint: small and muted, and it must wrap — the popup clips horizontally, and several
+/* The interval hint is small and muted, and it must wrap — the popup clips horizontally, and several
    of the 27 locales run well past the en length. */
 .input-hint {
     font-size: 0.75rem;

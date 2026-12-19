@@ -9,6 +9,7 @@ import { REFRESH_MODES } from './refreshModes.js';
 import { JITTER_MODES } from './jitterModes.js';
 import { RECOVER_MODES } from './recoverModes.js';
 import { ensureWebNavigationPermission } from './permissions.js';
+import { parseScheduleTime } from './scheduleUtils.js';
 
 /**
  * Open the add/edit schedule modal.
@@ -87,7 +88,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         customLabel.textContent = t('custom_interval');
         const timeRow = document.createElement('div');
         timeRow.className = 'time-inputs-row';
-        const hoursInput = makeNumberInput('H', 0, 99);
+        const hoursInput = makeNumberInput('H', 0, 24);
         const minutesInput = makeNumberInput('M', 0, 59);
         const secondsInput = makeNumberInput('S', 0, 59);
         timeRow.appendChild(hoursInput);
@@ -95,10 +96,10 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         timeRow.appendChild(minutesInput);
         timeRow.appendChild(makeColon());
         timeRow.appendChild(secondsInput);
-        // Persistent hint about the 30s minimum interval, shown instead of silently clamping on save.
+        // Keep both bounds visible before the user saves the rule.
         const customHint = document.createElement('small');
         customHint.className = 'input-hint';
-        customHint.textContent = t('min_interval_warning');
+        customHint.textContent = t('interval_bounds_hint');
         customField.appendChild(customLabel);
         customField.appendChild(timeRow);
         customField.appendChild(customHint);
@@ -228,11 +229,9 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
          */
         function getInterval() {
             if (intervalSelect.value === 'custom') {
-                const h = parseInt(hoursInput.value) || 0;
-                const m = parseInt(minutesInput.value) || 0;
-                const s = parseInt(secondsInput.value) || 0;
-                const total = (h * 3600) + (m * 60) + s;
-                return total > 0 ? total : null;
+                const inputs = [hoursInput, minutesInput, secondsInput];
+                if (inputs.some(input => input.validity.badInput)) return null;
+                return parseScheduleTime(...inputs.map(input => input.value));
             }
             return parseInt(intervalSelect.value) || null;
         }

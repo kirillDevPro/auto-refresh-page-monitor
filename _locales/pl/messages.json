@@ -687,9 +687,9 @@
     "message": "Failed to save settings",
     "description": "Toast shown when saving global settings to storage fails"
   },
-  "min_interval_warning": {
-    "message": "Minimalny interwał to 30 sekund.",
-    "description": "Validation message when the chosen interval is below the 30s Chrome alarm minimum"
+  "interval_bounds_hint": {
+    "message": "Podaj całkowitą liczbę sekund od 30 do 86400.",
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
   },
   "status_active": {
     "message": "Active",

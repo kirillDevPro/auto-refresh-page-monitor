@@ -7,6 +7,24 @@
  */
 import { parseSchedulePattern, readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
 
+/** Only persist intervals the worker can honor without clamping. */
+export function isValidScheduleInterval(seconds) {
+    return Number.isInteger(seconds) && seconds >= 30 && seconds <= 86400;
+}
+
+/**
+ * Validate the three time fields before combining them. Empty fields count
+ * as zero, but negative and overflowing components cannot offset each other.
+ */
+export function parseScheduleTime(hours, minutes, seconds) {
+    const parts = [hours, minutes, seconds].map(Number);
+    if (parts.some(value => !Number.isInteger(value) || value < 0)) return null;
+    const [h, m, s] = parts;
+    if (m >= 60 || s >= 60) return null;
+    const total = h * 3600 + m * 60 + s;
+    return isValidScheduleInterval(total) ? total : null;
+}
+
 /**
  * Normalize a URL for exact-duplicate comparison: lowercase it and strip the protocol
  * and a leading "www.". A trailing "*" wildcard is preserved.

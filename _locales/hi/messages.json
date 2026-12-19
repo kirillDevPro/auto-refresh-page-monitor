@@ -691,9 +691,9 @@
     "message": "Failed to save settings",
     "description": "Toast shown when saving global settings to storage fails"
   },
-  "min_interval_warning": {
-    "message": "न्यूनतम अंतराल 30 सेकंड है।",
-    "description": "Validation message when the chosen interval is below the 30s Chrome alarm minimum"
+  "interval_bounds_hint": {
+    "message": "30 से 86400 तक सेकंड की पूर्ण संख्या दर्ज करें।",
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
   },
   "status_active": {
     "message": "Active",

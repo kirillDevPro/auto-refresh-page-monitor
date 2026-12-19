@@ -121,7 +121,7 @@ export function setupPresetButtonListeners(currentTabId) {
 function applyCustomInterval(tabId, input) {
     const interval = parseIntervalInput(input.value);
     if (interval === null || input.validity?.badInput) {
-        if (statusMessageEl) statusMessageEl.textContent = t('min_interval_warning');
+        if (statusMessageEl) statusMessageEl.textContent = t('interval_bounds_hint');
         input.focus();
         input.reportValidity();
         return;

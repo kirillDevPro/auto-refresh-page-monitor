@@ -13,7 +13,7 @@ import { refreshModeLabel } from './refreshModes.js';
 import { jitterModeLabel } from './jitterModes.js';
 import { recoverModeLabel } from './recoverModes.js';
 import { escapeHtml } from './htmlUtils.js';
-import { normalizeUrl, schedulePatternsOverlap, isValidSchedulePattern } from './scheduleUtils.js';
+import { normalizeUrl, schedulePatternsOverlap, isValidSchedulePattern, isValidScheduleInterval } from './scheduleUtils.js';
 
 /**
  * Maximum number of scheduled-refresh rules a user may create. Single source of
@@ -127,23 +127,20 @@ export function initializeScheduledRefreshesUI(elements) {
     }, 500);
 }
 
-// Interval lower bound: in a packed extension Chrome clamps alarms < 30s up to 30s.
-const MIN_INTERVAL_SECONDS = 30;
-
 /**
- * Validate schedule data collected from the modal: required fields, the 30s interval floor, a valid
+ * Validate schedule data collected from the modal: required fields, interval bounds, a valid
  * http(s) URL / prefix pattern, an exact-duplicate URL (normalized) or a strict pattern overlap with
- * an existing rule (raw, runtime grammar), and the max-schedules limit when adding.
+ * an existing rule (runtime grammar), and the max-schedules limit when adding.
  * @param {Object} data - Candidate schedule data from the modal.
  * @param {string|null} excludeId - Existing rule id to skip during duplicate and overlap checks in edit mode.
  * @returns {string|null} Localized error message when invalid (exact duplicate wins over overlap), otherwise null.
  */
 function validateScheduleData(data, excludeId) {
-    if (!data.url || !data.interval) {
+    if (!data.url) {
         return t('invalid_schedule_input');
     }
-    if (data.interval < MIN_INTERVAL_SECONDS) {
-        return t('min_interval_warning');
+    if (!isValidScheduleInterval(data.interval)) {
+        return t('interval_bounds_hint');
     }
 
     const currentSettings = getGlobalSettings();
