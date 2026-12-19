@@ -20,8 +20,8 @@
  * 'online' does not wake a dormant MV3 service worker).
  */
 import { getTabState, updateTabStorageAndState } from './state.js';
-import { resolveRecoverMode, isGlobalSettingsLoaded, loadGlobalSettings } from './settings.js';
-import { isRefreshableUrl } from './scheduler.js';
+import { resolveRecoverMode, ensureGlobalSettingsLoaded, isAllowedByUrlRules } from './settings.js';
+import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
 import { scheduleAlarm, scheduleTabRefresh } from './alarmUtils.js';
 import { tryAcquireTab, releaseTab } from './inFlightTabs.js';
 import { applyJitter } from './jitter.js';
@@ -168,6 +168,10 @@ async function resetRecovery(tabId) {
  * @returns {Promise<void>}
  */
 async function registerFailure(tabId, url, reason) {
+    if (!isAllowedByUrlRules(url)) {
+        await resetRecovery(tabId);
+        return;
+    }
     // De-dupe: a recovery reload is already scheduled, so this failure belongs to the same outage burst.
     // Durable across SW suspension (unlike an in-memory guard), since the alarm lives in chrome.alarms.
     if (await chrome.alarms.get(recoverAlarmName(tabId))) return;
@@ -298,7 +302,7 @@ async function doRecoveryReloadImpl(tabId) {
         return;
     }
 
-    if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+    if (!await ensureGlobalSettingsLoaded('recovery')) return;
 
     // Mark the recovery reload as "in flight" by moving nextAt to an OUTCOME DEADLINE (current time + stuck
     // timeout) instead of clearing it. The keepalive orphan-recovery sweep won't re-fire before the
@@ -307,10 +311,11 @@ async function doRecoveryReloadImpl(tabId) {
     // lets the watchdog re-issue the recovery - honoring the never-give-up contract. (Clearing nextAt
     // here would instead strand the record at {count>0, no nextAt, no alarm}, invisible to the watchdog.)
     const record = await getRecoveryRecord(tabId);
-    if ((record.count || 0) > 0) {
-        record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
-        await setRecoveryRecord(tabId, record);
-    }
+    // A successful navigation can cancel a retry after Chrome queued its
+    // delivery. An alarm by itself is not evidence that recovery is pending.
+    if (!(record.count > 0)) return;
+    record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
+    await setRecoveryRecord(tabId, record);
 
     // Re-read fresh state immediately before acting: a stop/pause/recoverMode-off message can land
     // during the awaits above. Acting on a stale snapshot would resurrect a stopped tab (writing
@@ -321,6 +326,15 @@ async function doRecoveryReloadImpl(tabId) {
         // record so the schedule-time count increment is not spent without a real reload - otherwise an
         // aborted attempt would advance the backoff step (and leave a dangling record with no alarm)
         // without ever having reloaded.
+        await resetRecovery(tabId);
+        return;
+    }
+
+    if (settings.isScheduled && !urlMatchesAnyEnabledSchedule(tab.url)) {
+        await deactivateScheduledTab(tabId, settings);
+        return;
+    }
+    if (!isAllowedByUrlRules(tab.url)) {
         await resetRecovery(tabId);
         return;
     }
@@ -384,7 +398,7 @@ export async function handleRecoveryAlarm(alarm) {
 async function handleCommitted(details) {
     try {
         if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
-        if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+        if (!await ensureGlobalSettingsLoaded('committed') || !isAllowedByUrlRules(details.url)) return;
         const settings = await getTabState(details.tabId);
         if (!settings || !settings.isActive || settings.isPaused) return;
         if (!resolveRecoverMode(settings.recoverMode)) return;
@@ -421,7 +435,7 @@ async function handleErrorOccurred(details) {
     try {
         if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
         if (!isRecoverableError(details.error)) return;
-        if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+        if (!await ensureGlobalSettingsLoaded('navigationError')) return;
         const settings = await getTabState(details.tabId);
         if (!settings || !settings.isActive || settings.isPaused) return;
         if (!resolveRecoverMode(settings.recoverMode)) return;
@@ -451,7 +465,7 @@ export async function checkStuckLoads() {
     if (stuckCheckInProgress) return;
     stuckCheckInProgress = true;
     try {
-        if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+        if (!await ensureGlobalSettingsLoaded('stuckLoads')) return;
         const tabs = await chrome.tabs.query({});
         const now = Date.now();
         const timeoutMs = STUCK_LOAD_TIMEOUT_SECONDS * 1000;
@@ -516,7 +530,7 @@ export async function accelerateRecoveriesOnReconnect() {
     if (reconnectInProgress) return;
     reconnectInProgress = true;
     try {
-        if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+        if (!await ensureGlobalSettingsLoaded('reconnect')) return;
         const tabs = await chrome.tabs.query({});
         const now = Date.now();
         for (const tab of tabs) {

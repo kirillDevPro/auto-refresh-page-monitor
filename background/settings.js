@@ -192,6 +192,44 @@ export function getGlobalAppSettings() {
     return settingsSnapshot;
 }
 
+// Each immutable list is compiled once. Invalid expressions cannot match,
+// and an invalid non-empty whitelist therefore never grants access.
+const filterPatterns = new WeakMap();
+
+/**
+ * @param {string[]} list - Patterns from the active settings snapshot.
+ * @param {string} url - Current tab address.
+ * @returns {boolean} Whether at least one valid expression matches.
+ */
+function matchesUrlList(list, url) {
+    if (!filterPatterns.has(list)) {
+        const patterns = [];
+        for (const source of list) {
+            if (typeof source !== 'string') continue;
+            try {
+                patterns.push(new RegExp(source));
+            } catch {
+                console.warn('Skipping an invalid URL filter');
+            }
+        }
+        filterPatterns.set(list, patterns);
+    }
+    return filterPatterns.get(list).some(pattern => pattern.test(url));
+}
+
+/**
+ * Apply the user's URL exclusions to both ordinary and recovery reloads.
+ * @param {string} url - Current tab address.
+ * @returns {boolean} True for an allowed page with loaded settings.
+ */
+export function isAllowedByUrlRules(url) {
+    if (!settingsLoaded || !url) return false;
+    const { whitelist, blacklist } = getGlobalAppSettings();
+    return Array.isArray(whitelist) && Array.isArray(blacklist)
+        && !matchesUrlList(blacklist, url)
+        && (!whitelist.length || matchesUrlList(whitelist, url));
+}
+
 /**
  * Resolve the effective bypassCache (hard reload) flag for a tab or scheduled rule.
  * Tri-state refreshMode: 'hard' forces a cache-bypassing reload (Ctrl+Shift+R),

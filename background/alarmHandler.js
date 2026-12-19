@@ -6,7 +6,7 @@
  * routed to navigationRecovery, whose recovery reload wrapper acquires the shared inFlightTabs lock.
  * The keepalive alarm also runs missed-alarm, orphaned-alarm, stuck-load, and reconnect sweeps.
  */
-import { getGlobalAppSettings, resolveBypassCache, isGlobalSettingsLoaded, ensureGlobalSettingsLoaded } from './settings.js';
+import { getGlobalAppSettings, resolveBypassCache, isGlobalSettingsLoaded, ensureGlobalSettingsLoaded, isAllowedByUrlRules } from './settings.js';
 import { getTabState, updateTabStorageAndState } from './state.js';
 import { updateIcon, markTabAsClosed, isTabClosed, ensureBadgeTimer } from './iconController.js';
 import { scheduleTabRefresh } from './alarmUtils.js';
@@ -34,23 +34,6 @@ let deactivateScheduledTabFunc;
 let handleRecoveryAlarmFunc;
 let checkStuckLoadsFunc;
 let checkReconnectFunc;
-
-/**
- * Safely test a URL against a user-supplied regex pattern.
- * Returns false and logs a warning if the pattern is invalid.
- * @param {*} pattern - User-supplied regex source.
- * @param {string} url - URL to test.
- * @returns {boolean} true when the regex is valid and matches the URL.
- */
-function safeRegexTest(pattern, url) {
-    if (pattern == null || typeof pattern !== 'string') return false;
-    try {
-        return new RegExp(pattern).test(url);
-    } catch (e) {
-        console.warn(`Invalid regex pattern "${pattern}", skipping:`, e.message);
-        return false;
-    }
-}
 
 // Deduplication map for double-delivery from missed-alarm checks and real onAlarm events.
 const recentlyRefreshedTabs = new Map(); // tabId -> timestamp (ms)
@@ -261,15 +244,7 @@ async function handleAlarm(alarm, opts = {}) {
             }
 
             const currentGlobalSettings = getGlobalAppSettings();
-            let allowRefresh = true;
-
-            if (currentGlobalSettings.blacklist && currentGlobalSettings.blacklist.some(pattern => safeRegexTest(pattern, url))) {
-                allowRefresh = false;
-            }
-            if (allowRefresh && currentGlobalSettings.whitelist && currentGlobalSettings.whitelist.length > 0 &&
-                !currentGlobalSettings.whitelist.some(pattern => safeRegexTest(pattern, url))) {
-                allowRefresh = false;
-            }
+            let allowRefresh = isAllowedByUrlRules(url);
 
             // Smart pause: when enabled, SKIP this refresh cycle only for the tab the user is ACTUALLY
             // VIEWING (the active tab of the focused window) WHILE they are active (chrome.idle reports
