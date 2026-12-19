@@ -46,9 +46,10 @@ let webNavListenersRegistered = false;
 let stuckCheckInProgress = false;
 // Re-entrancy guard for overlapping reconnect-acceleration sweeps.
 let reconnectInProgress = false;
-// Record writes share the tab queue. A successful load can cancel the
-// current write even before storage has acknowledged it.
-const pendingRecordWrites = new Set();
+// All work belonging to one failed navigation shares a cancellation signal.
+// A successful load invalidates even the events still waiting for the tab queue.
+const pendingRecoveries = new Map();
+const completionCleanup = new Map();
 // chrome.storage.local key holding the last observed navigator.onLine value (boolean). Persisted (not
 // in-memory) so an offline->online transition is still detected after the MV3 service worker was fully
 // torn down between keepalive ticks (the common case), not only while it stayed alive.
@@ -115,20 +116,27 @@ async function getRecoveryRecord(tabId) {
 }
 
 /**
- * Register the read/modify/write before its first await. resetRecovery can
- * invalidate this operation during either the read or the write.
- * @param {Function} operation - A per-tab retry transition.
- * @returns {Function} The transition serialized with user controls.
+ * Capture the current navigation before the first await. Jobs release the
+ * per-tab entry on exit so neither completed nor closed tabs accumulate.
+ * @param {Function} operation - Receives tabId, a validity check and its arguments.
+ * @returns {Function} The cancellable operation.
  */
-function serializeRecoveryUpdate(operation) {
-    return serializeTabUpdates(async (tabId, ...args) => {
-        pendingRecordWrites.add(tabId);
+function trackRecovery(operation) {
+    return async (tabId, ...args) => {
+        const batch = pendingRecoveries.get(tabId) || { jobs: 0 };
+        pendingRecoveries.set(tabId, batch);
+        batch.jobs++;
+        const isCurrent = () => pendingRecoveries.get(tabId) === batch;
         try {
-            return await operation(tabId, ...args);
+            // An error arriving after a completion belongs to the next load.
+            // Let the earlier cleanup finish before inspecting its old alarm.
+            if (completionCleanup.has(tabId)) await completionCleanup.get(tabId);
+            if (!isCurrent()) return;
+            return await operation(tabId, isCurrent, ...args);
         } finally {
-            pendingRecordWrites.delete(tabId);
+            if (--batch.jobs === 0 && isCurrent()) pendingRecoveries.delete(tabId);
         }
-    });
+    };
 }
 
 /**
@@ -136,18 +144,19 @@ function serializeRecoveryUpdate(operation) {
  * once so a single failure cannot leave an unrecognizable alarm.
  * @param {number} tabId
  * @param {{count: number, nextAt?: number}} record
+ * @param {Function} isCurrent - Whether the failed load is still current.
  * @returns {Promise<boolean>} False if the load completed during the write.
  */
-async function setRecoveryRecord(tabId, record) {
-    if (!pendingRecordWrites.has(tabId)) return false;
+async function setRecoveryRecord(tabId, record, isCurrent) {
+    if (!isCurrent()) return false;
     const update = { [recoveryRecordKey(tabId)]: record };
     try {
         await chrome.storage.local.set(update);
     } catch {
-        if (!pendingRecordWrites.has(tabId)) return false;
+        if (!isCurrent()) return false;
         await chrome.storage.local.set(update);
     }
-    if (pendingRecordWrites.has(tabId)) return true;
+    if (isCurrent()) return true;
     await chrome.storage.local.remove(recoveryRecordKey(tabId));
     return false;
 }
@@ -173,7 +182,6 @@ async function clearLoadMarker(tabId) {
  * @returns {Promise<void>}
  */
 async function resetRecovery(tabId) {
-    pendingRecordWrites.delete(tabId);
     try {
         await chrome.alarms.clear(recoverAlarmName(tabId));
     } catch (e) {
@@ -196,7 +204,8 @@ async function resetRecovery(tabId) {
  * @param {string} reason - the net::ERR_* code or 'stuck-load'
  * @returns {Promise<void>}
  */
-const registerFailure = serializeRecoveryUpdate(async (tabId, url, reason) => {
+const registerFailure = trackRecovery(serializeTabUpdates(async (tabId, isCurrent, url, reason) => {
+    if (!isCurrent() || !await ensureGlobalSettingsLoaded('navigationError')) return;
     const settings = await getTabState(tabId);
     if (!settings.isActive || settings.isPaused || !resolveRecoverMode(settings.recoverMode)) return;
     if (!isAllowedByUrlRules(url)) {
@@ -222,12 +231,16 @@ const registerFailure = serializeRecoveryUpdate(async (tabId, url, reason) => {
     // Stored count clamps at the schedule length so the integer stops growing on the 30-min plateau
     // (it is only ever used as the clamped schedule index above).
     const nextCount = Math.min(attempt, RECOVERY_BACKOFF_SCHEDULE_SECONDS.length);
-    if (!await setRecoveryRecord(tabId, { count: nextCount, nextAt: Date.now() + delaySeconds * 1000 })) return;
+    if (!await setRecoveryRecord(tabId, { count: nextCount, nextAt: Date.now() + delaySeconds * 1000 }, isCurrent)) return;
     await scheduleAlarm(recoverAlarmName(tabId), delaySeconds, { initialDelaySeconds: delaySeconds, oneShot: true });
+    if (!isCurrent()) {
+        await chrome.alarms.clear(recoverAlarmName(tabId));
+        return;
+    }
     if (logActivityFunc) {
         logActivityFunc(tabId, `Auto-recovery: load failed (${reason}); reload attempt ${attempt} in ~${Math.round(delaySeconds)}s: ${url}`);
     }
-});
+}));
 
 /**
  * A normal one-shot may be consumed while recovery owns the reload lock.
@@ -275,19 +288,24 @@ async function doRecoveryReload(tabId) {
     try {
         await doRecoveryReloadImpl(tabId);
     } finally {
-        releaseTab(tabId);
+        // Even a cancelled attempt can have consumed a concurrent refresh.
+        try {
+            await restoreRefreshAlarmIfConsumed(tabId);
+        } finally {
+            releaseTab(tabId);
+        }
     }
 }
 
 /** Claim a consumed one-shot and leave a watchdog deadline while holding the state queue. */
-const claimRecovery = serializeRecoveryUpdate(async tabId => {
+const claimRecovery = serializeTabUpdates(async (tabId, isCurrent) => {
     // A real one-shot was consumed before dispatch. A live alarm here is
     // a newer attempt, which must retain its own backoff and record.
     if (isReloadCancelled(tabId) || await chrome.alarms.get(recoverAlarmName(tabId))) return;
     const record = await getRecoveryRecord(tabId);
     if (!(record.count > 0)) return;
     record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
-    if (await setRecoveryRecord(tabId, record)) return record;
+    if (await setRecoveryRecord(tabId, record, isCurrent)) return record;
 });
 
 /**
@@ -298,7 +316,7 @@ const claimRecovery = serializeRecoveryUpdate(async tabId => {
  * @param {number} tabId
  * @returns {Promise<void>}
  */
-async function doRecoveryReloadImpl(tabId) {
+const doRecoveryReloadImpl = trackRecovery(async (tabId, isCurrent) => {
     // If the optional webNavigation permission was revoked while this recovery was pending (the
     // namespace goes undefined on revoke), the feature is off - honor the opt-in boundary: do NOT
     // reload, and clear the leftover record/alarm so a stale recovery can't fire after revocation.
@@ -308,16 +326,20 @@ async function doRecoveryReloadImpl(tabId) {
     }
 
     if (!await ensureGlobalSettingsLoaded('recovery')) return;
-    const record = await claimRecovery(tabId);
+    const record = await claimRecovery(tabId, isCurrent);
     if (!record) return;
     const stillPending = async () => {
         const current = await getRecoveryRecord(tabId);
-        return current.count === record.count && current.nextAt === record.nextAt
+        return isCurrent() && current.count === record.count && current.nextAt === record.nextAt
             && !await chrome.alarms.get(recoverAlarmName(tabId));
     };
 
     try {
         const target = await prepareReload(tabId, stillPending);
+        if (!isCurrent()) {
+            await clearReloadMarker(tabId);
+            return;
+        }
         if (!target || isReloadCancelled(tabId) || isTabClosed(tabId)) {
             if (await stillPending()) await resetRecovery(tabId);
             return;
@@ -336,12 +358,8 @@ async function doRecoveryReloadImpl(tabId) {
         await clearReloadMarker(tabId);
         if (await stillPending()) await resetRecovery(tabId);
         if (logActivityFunc) logActivityFunc(tabId, `Auto-recovery reload failed (${error.message})`);
-    } finally {
-        // A regular one-shot may have been consumed while recovery held
-        // the in-flight lock, even if the recovery was cancelled or failed.
-        await restoreRefreshAlarmIfConsumed(tabId);
     }
-}
+});
 
 /**
  * Handle a fired recovery alarm (recover_tab_<id>), routed here by alarmHandler's onAlarm dispatcher.
@@ -388,13 +406,17 @@ async function handleCommitted(details) {
  * @returns {Promise<void>}
  */
 async function handleCompleted(details) {
+    if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
+    const { tabId } = details;
+    pendingRecoveries.delete(tabId);
+    const cleanup = getTabState(tabId).then(settings => {
+        if (settings.isActive) return resetRecovery(tabId);
+    }).catch(() => {}); // Navigation listeners must not reject.
+    completionCleanup.set(tabId, cleanup);
     try {
-        if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
-        const settings = await getTabState(details.tabId);
-        if (!settings || !settings.isActive) return; // Only monitored tabs hold recovery state.
-        await resetRecovery(details.tabId);
-    } catch (e) {
-        // Navigation event handlers must never throw.
+        await cleanup;
+    } finally {
+        if (completionCleanup.get(tabId) === cleanup) completionCleanup.delete(tabId);
     }
 }
 
@@ -408,10 +430,6 @@ async function handleErrorOccurred(details) {
     try {
         if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
         if (!isRecoverableError(details.error)) return;
-        if (!await ensureGlobalSettingsLoaded('navigationError')) return;
-        const settings = await getTabState(details.tabId);
-        if (!settings || !settings.isActive || settings.isPaused) return;
-        if (!resolveRecoverMode(settings.recoverMode)) return;
         await registerFailure(details.tabId, details.url, details.error);
     } catch (e) {
         console.error('handleErrorOccurred error:', e);

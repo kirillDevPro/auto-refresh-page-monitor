@@ -21,6 +21,7 @@ await loadGlobalSettings();
 const url = 'https://app.example/public';
 const protectedUrl = 'https://app.example/private';
 const getAlarm = chrome.alarms.get;
+const getTab = chrome.tabs.get;
 const set = chrome.storage.local.set;
 const reload = chrome.tabs.reload;
 const idle = chrome.idle.queryState;
@@ -44,6 +45,7 @@ async function check(id, label, run) {
         failed++;
     } finally {
         chrome.alarms.get = getAlarm;
+        chrome.tabs.get = getTab;
         chrome.storage.local.set = set;
         chrome.tabs.reload = reload;
         chrome.idle.queryState = idle;
@@ -236,6 +238,93 @@ await check(17, 'completion while reading a retry record cancels its stale snaps
     } finally {
         chrome.storage.local.get = get;
     }
+});
+
+for (const recovery of [true, false]) {
+    await check(recovery ? 18 : 19, 'stop during the final URL check, recovery=' + recovery, async id => {
+        let stop;
+        chrome.tabs.get = async tabId => {
+            if (local['tab_' + tabId]?.isAutoRefresh) {
+                stop = stopRefreshForTab(tabId);
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            return getTab(tabId);
+        };
+        await fire(id, recovery);
+        assert.ok(stop);
+        await stop;
+        stopped(id);
+        assert.equal(reloads.some(r => r.id === id), false);
+    });
+}
+
+await check(20, 'a successful completion during the final URL check cancels recovery', async id => {
+    chrome.tabs.get = async tabId => {
+        if (local.tab_20.isAutoRefresh) await chrome.webNavigation.onCompleted.fire({ tabId, frameId: 0, url });
+        return getTab(tabId);
+    };
+    await fire(id, true);
+    assert.equal(reloads.some(r => r.id === id), false);
+    assert.equal(local.tab_20.isAutoRefresh, false);
+});
+
+await check(21, 'an earlier one-shot cannot preempt a replacement deadline', async id => {
+    const old = alarms.get(tabAlarmName(id));
+    alarms.delete(old.name);
+    await pauseRefreshForTab(id);
+    await resumeRefreshForTab(id);
+    const replacement = alarms.get(old.name);
+    await chrome.alarms.onAlarm.fire(old);
+    assert.equal(reloads.some(r => r.id === id), false);
+    assert.equal(alarms.get(old.name), replacement);
+});
+
+await check(22, 'a cancelled recovery still restores a consumed one-shot', async (id, key) => {
+    delete local[key];
+    await Promise.all([fire(id, true), fire(id)]);
+    assert.ok(alarms.has(tabAlarmName(id)));
+    assert.equal(reloads.some(r => r.id === id), false);
+});
+
+await check(23, 'completion invalidates an error event waiting for the tab queue', async (id, key) => {
+    const navigation = { tabId: id, frameId: 0, url };
+    await chrome.webNavigation.onCompleted.fire(navigation);
+    await Promise.all([
+        chrome.webNavigation.onErrorOccurred.fire({ ...navigation, error: 'net::ERR_TIMED_OUT' }),
+        chrome.webNavigation.onCompleted.fire(navigation)
+    ]);
+    assert.equal(local[key], undefined);
+    assert.equal(alarms.has(recoverAlarmName(id)), false);
+});
+
+await check(24, 'a completion while arming a retry does not block the next error', async (id, key) => {
+    const navigation = { tabId: id, frameId: 0, url };
+    const report = () => chrome.webNavigation.onErrorOccurred.fire({ ...navigation, error: 'net::ERR_TIMED_OUT' });
+    await chrome.webNavigation.onCompleted.fire(navigation);
+    const create = chrome.alarms.create;
+    chrome.alarms.create = async (name, info) => {
+        await chrome.webNavigation.onCompleted.fire(navigation);
+        await create(name, info);
+    };
+    try {
+        await report();
+        assert.equal(alarms.has(recoverAlarmName(id)), false);
+    } finally {
+        chrome.alarms.create = create;
+    }
+    await report();
+    assert.equal(local[key].count, 1);
+    assert.ok(alarms.has(recoverAlarmName(id)));
+});
+
+await check(25, 'a later failure survives cleanup of an earlier successful navigation', async (id, key) => {
+    const navigation = { tabId: id, frameId: 0, url };
+    await Promise.all([
+        chrome.webNavigation.onCompleted.fire(navigation),
+        chrome.webNavigation.onErrorOccurred.fire({ ...navigation, error: 'net::ERR_TIMED_OUT' })
+    ]);
+    assert.equal(local[key]?.count, 1);
+    assert.ok(alarms.has(recoverAlarmName(id)));
 });
 
 console.log(`Reload races: ${passed} passed, ${failed} failed`);

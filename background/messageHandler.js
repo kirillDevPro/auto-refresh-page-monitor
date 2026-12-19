@@ -286,19 +286,29 @@ async function stopTimer(tabId) {
 // Public controls share the tab queue. Toggles choose and run the underlying
 // operation in one turn, so consecutive keypresses observe each other's result.
 export const startRefreshForTab = serializeTabUpdates(startTimer);
-export const pauseRefreshForTab = serializeTabUpdates(pauseTimer);
 export const resumeRefreshForTab = serializeTabUpdates(resumeTimer);
-export const stopRefreshForTab = serializeTabUpdates(stopTimer);
+
+/** Cancel a pending reload immediately, even when its final check owns the queue. */
+function interruptAndQueue(operation) {
+    const queued = serializeTabUpdates(operation);
+    return (tabId, ...args) => {
+        cancelPendingReload(tabId);
+        return queued(tabId, ...args);
+    };
+}
+
+export const pauseRefreshForTab = interruptAndQueue(pauseTimer);
+export const stopRefreshForTab = interruptAndQueue(stopTimer);
 
 /** Stop any active timer, or start a refreshable tab at its preferred interval. */
-export const toggleRefreshForTab = serializeTabUpdates(async (tabId, canArm) => {
+export const toggleRefreshForTab = interruptAndQueue(async (tabId, canArm) => {
     const settings = await getTabState(tabId);
     if (settings.isActive) return stopTimer(tabId);
     if (canArm) return startTimer(tabId, { interval: await resolveStartInterval(tabId), isCustom: false });
 });
 
 /** Toggle a running timer's pause state. Only resuming requires a web page. */
-export const togglePauseForTab = serializeTabUpdates(async (tabId, canArm) => {
+export const togglePauseForTab = interruptAndQueue(async (tabId, canArm) => {
     const settings = await getTabState(tabId);
     if (!settings.isActive) return;
     if (!settings.isPaused) return pauseTimer(tabId);
