@@ -19,11 +19,12 @@
  * keepalive tick using a persisted online baseline, covering the suspended/terminated worker (since
  * 'online' does not wake a dormant MV3 service worker).
  */
-import { getTabState, updateTabStorageAndState } from './state.js';
+import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { resolveRecoverMode, ensureGlobalSettingsLoaded, isAllowedByUrlRules } from './settings.js';
-import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
+import { isRefreshableUrl } from './scheduler.js';
 import { scheduleAlarm, scheduleTabRefresh } from './alarmUtils.js';
-import { tryAcquireTab, releaseTab } from './inFlightTabs.js';
+import { tryAcquireTab, releaseTab, isReloadCancelled } from './inFlightTabs.js';
+import { prepareReload, clearReloadMarker } from './reload.js';
 import { applyJitter } from './jitter.js';
 import { updateIcon, isTabClosed, markTabAsClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
@@ -45,6 +46,9 @@ let webNavListenersRegistered = false;
 let stuckCheckInProgress = false;
 // Re-entrancy guard for overlapping reconnect-acceleration sweeps.
 let reconnectInProgress = false;
+// Record writes share the tab queue. A successful load can cancel the
+// current write even before storage has acknowledged it.
+const pendingRecordWrites = new Set();
 // chrome.storage.local key holding the last observed navigator.onLine value (boolean). Persisted (not
 // in-memory) so an offline->online transition is still detected after the MV3 service worker was fully
 // torn down between keepalive ticks (the common case), not only while it stayed alive.
@@ -111,17 +115,41 @@ async function getRecoveryRecord(tabId) {
 }
 
 /**
- * Persist a tab's recovery retry record (best-effort).
+ * Register the read/modify/write before its first await. resetRecovery can
+ * invalidate this operation during either the read or the write.
+ * @param {Function} operation - A per-tab retry transition.
+ * @returns {Function} The transition serialized with user controls.
+ */
+function serializeRecoveryUpdate(operation) {
+    return serializeTabUpdates(async (tabId, ...args) => {
+        pendingRecordWrites.add(tabId);
+        try {
+            return await operation(tabId, ...args);
+        } finally {
+            pendingRecordWrites.delete(tabId);
+        }
+    });
+}
+
+/**
+ * Persist a retry before arming its one-shot. Retry a transient storage error
+ * once so a single failure cannot leave an unrecognizable alarm.
  * @param {number} tabId
  * @param {{count: number, nextAt?: number}} record
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} False if the load completed during the write.
  */
 async function setRecoveryRecord(tabId, record) {
+    if (!pendingRecordWrites.has(tabId)) return false;
+    const update = { [recoveryRecordKey(tabId)]: record };
     try {
-        await chrome.storage.local.set({ [recoveryRecordKey(tabId)]: record });
-    } catch (e) {
-        // Best-effort persistence; the next navigation event can recreate the record.
+        await chrome.storage.local.set(update);
+    } catch {
+        if (!pendingRecordWrites.has(tabId)) return false;
+        await chrome.storage.local.set(update);
     }
+    if (pendingRecordWrites.has(tabId)) return true;
+    await chrome.storage.local.remove(recoveryRecordKey(tabId));
+    return false;
 }
 
 /**
@@ -145,6 +173,7 @@ async function clearLoadMarker(tabId) {
  * @returns {Promise<void>}
  */
 async function resetRecovery(tabId) {
+    pendingRecordWrites.delete(tabId);
     try {
         await chrome.alarms.clear(recoverAlarmName(tabId));
     } catch (e) {
@@ -167,7 +196,9 @@ async function resetRecovery(tabId) {
  * @param {string} reason - the net::ERR_* code or 'stuck-load'
  * @returns {Promise<void>}
  */
-async function registerFailure(tabId, url, reason) {
+const registerFailure = serializeRecoveryUpdate(async (tabId, url, reason) => {
+    const settings = await getTabState(tabId);
+    if (!settings.isActive || settings.isPaused || !resolveRecoverMode(settings.recoverMode)) return;
     if (!isAllowedByUrlRules(url)) {
         await resetRecovery(tabId);
         return;
@@ -191,66 +222,43 @@ async function registerFailure(tabId, url, reason) {
     // Stored count clamps at the schedule length so the integer stops growing on the 30-min plateau
     // (it is only ever used as the clamped schedule index above).
     const nextCount = Math.min(attempt, RECOVERY_BACKOFF_SCHEDULE_SECONDS.length);
-    await setRecoveryRecord(tabId, { count: nextCount, nextAt: Date.now() + delaySeconds * 1000 });
+    if (!await setRecoveryRecord(tabId, { count: nextCount, nextAt: Date.now() + delaySeconds * 1000 })) return;
     await scheduleAlarm(recoverAlarmName(tabId), delaySeconds, { initialDelaySeconds: delaySeconds, oneShot: true });
     if (logActivityFunc) {
         logActivityFunc(tabId, `Auto-recovery: load failed (${reason}); reload attempt ${attempt} in ~${Math.round(delaySeconds)}s: ${url}`);
     }
-}
+});
 
 /**
- * Restore the tab's NORMAL refresh alarm if it went missing while this recovery reload held the shared
- * per-tab in-flight lock. A normal one-shot refresh alarm (interval < 60s, or any jittered interval) that
- * fires during a recovery reload is consumed by Chrome, but handleAlarm returns at its tryAcquireTab guard
- * without re-arming (the lock is held by this recovery), so the refresh timer would otherwise stay lost
- * until the slower orphan-watchdog grace plus the next keepalive tick. Called while we
- * still hold the lock, so a missing refresh alarm here cannot be a transient handleAlarm fire->re-arm gap
- * (that needs the lock) - it is a genuinely lost timer. Mirrors the orphan watchdog's re-arm (same active /
- * unpaused / interval / lastArmed-stamp guards) but WITHOUT its grace wait, since under the lock there is no
- * normal fire->re-arm window to mistake for an orphan. A still-present alarm (periodic, or a one-shot that
- * did not fire) is left untouched, so a recovery reload does not otherwise reset the refresh schedule.
- *
- * Re-validates tab state AFTER arming and writes the fresh snapshot (never the pre-await one), because a
- * stop/pause/deactivation does not take the inflight lock and could land mid-function - writing a stale
- * active snapshot would resurrect a stopped tab (the same double-check finalizeAfterFire uses). Best-effort:
- * it swallows its own errors so a failure cannot propagate into the recovery reload's failure-cleanup path.
- * @param {number} tabId
- * @returns {Promise<void>}
+ * A normal one-shot may be consumed while recovery owns the reload lock.
+ * Restore it without the watchdog grace period, provided the last-armed
+ * stamp still exists. Keep an existing periodic or one-shot deadline.
+ * @param {number} tabId - The recovering tab.
  */
-async function restoreRefreshAlarmIfConsumed(tabId) {
+const restoreRefreshAlarmIfConsumed = serializeTabUpdates(async tabId => {
+    if (isTabClosed(tabId) || isReloadCancelled(tabId)) return;
     try {
-        let settings = await getTabState(tabId);
-        if (!settings || !settings.isActive || settings.isPaused || !settings.interval) return;
-        // The refresh alarm is still scheduled (periodic, or a one-shot that did not fire) - nothing was lost.
-        if (await chrome.alarms.get(tabAlarmName(tabId))) return;
-        // No arming stamp => not our orphan: a stopped/closed tab (clearTabAlarms removed the stamp) or a legacy
-        // tab. Re-arming without a stamp would resurrect a stopped timer - skip, exactly as the orphan watchdog does.
-        const stored = await chrome.storage.local.get(`tab_${tabId}_lastArmed`);
-        if (!stored[`tab_${tabId}_lastArmed`]) return;
+        const settings = await getTabState(tabId);
+        if (!settings.isActive || settings.isPaused || !settings.interval) return;
+        const name = tabAlarmName(tabId);
+        if (await chrome.alarms.get(name)) return;
+        const key = `tab_${tabId}_lastArmed`;
+        const stored = await chrome.storage.local.get(key);
+        if (!stored[key]) return;
         const interval = clampInterval(settings.interval);
-        // Re-read right before arming: a stop/pause/deactivation (none take the inflight lock) may have landed
-        // during the awaits above; do not arm a just-stopped tab.
-        settings = await getTabState(tabId);
-        if (!settings || !settings.isActive || settings.isPaused || !settings.interval) return;
-        await scheduleTabRefresh(tabAlarmName(tabId), interval, settings.jitterMode, { jitterPercent: settings.jitterPercent });
-        // Re-read once more and persist the FRESH state, never the pre-await snapshot: if a stop/pause landed
-        // during arming, do NOT write an active snapshot over it (that resurrects a stopped tab). The just-armed
-        // alarm is then harmless - handleAlarm's next fire sees isActive=false and clears it without reloading
-        // (the same guard finalizeAfterFire uses). This also covers a tabLifecycle scheduled-drift deactivation.
-        const recheck = await getTabState(tabId);
-        if (!recheck || !recheck.isActive || recheck.isPaused || !recheck.interval) return;
-        recheck.interval = interval;
-        await updateTabStorageAndState(tabId, recheck);
+        await scheduleTabRefresh(name, interval, settings.jitterMode, { jitterPercent: settings.jitterPercent });
+        const fresh = await getTabState(tabId);
+        if (!fresh.isActive || fresh.isPaused || !fresh.interval) return;
+        fresh.interval = interval;
+        await updateTabStorageAndState(tabId, fresh);
         if (logActivityFunc) {
             logActivityFunc(tabId, `Restored normal refresh timer consumed during auto-recovery (${interval}s)`);
         }
-    } catch (e) {
-        // Best-effort: this runs AFTER the recovery reload already succeeded, so a failure here must NOT
-        // propagate into doRecoveryReloadImpl's reload-failure catch (which would wrongly flip isAutoRefresh
-        // and resetRecovery). The orphan watchdog remains the ultimate backstop for a lost refresh timer.
-        console.warn(`restoreRefreshAlarmIfConsumed failed for tab ${tabId}:`, e.message);
+    } catch (error) {
+        // The orphan watchdog can still repair the timer on a later tick.
+        console.warn(`restoreRefreshAlarmIfConsumed failed for tab ${tabId}:`, error.message);
     }
-}
+});
 
 /**
  * Perform a recovery reload of a tab, serialized through the shared per-tab in-flight lock so it cannot
@@ -271,6 +279,17 @@ async function doRecoveryReload(tabId) {
     }
 }
 
+/** Claim a consumed one-shot and leave a watchdog deadline while holding the state queue. */
+const claimRecovery = serializeRecoveryUpdate(async tabId => {
+    // A real one-shot was consumed before dispatch. A live alarm here is
+    // a newer attempt, which must retain its own backoff and record.
+    if (isReloadCancelled(tabId) || await chrome.alarms.get(recoverAlarmName(tabId))) return;
+    const record = await getRecoveryRecord(tabId);
+    if (!(record.count > 0)) return;
+    record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
+    if (await setRecoveryRecord(tabId, record)) return record;
+});
+
 /**
  * Inner recovery reload, run while holding the per-tab in-flight lock (see doRecoveryReload). Re-validates
  * that the tab is still a monitored, recovery-enabled, refreshable tab (recovery may have been turned off,
@@ -288,85 +307,39 @@ async function doRecoveryReloadImpl(tabId) {
         return;
     }
 
-    let tab;
-    try {
-        tab = await chrome.tabs.get(tabId);
-    } catch (e) {
-        if (isTabNotFoundError(e)) markTabAsClosed(tabId);
-        return;
-    }
-    if (!tab || !isRefreshableUrl(tab.url)) {
-        // Tab exists but is no longer refreshable; abandon the attempt and clear the retry record so
-        // the schedule-time count increment is not spent without a reload (see the reset rationale below).
-        await resetRecovery(tabId);
-        return;
-    }
-
     if (!await ensureGlobalSettingsLoaded('recovery')) return;
-
-    // Mark the recovery reload as "in flight" by moving nextAt to an OUTCOME DEADLINE (current time + stuck
-    // timeout) instead of clearing it. The keepalive orphan-recovery sweep won't re-fire before the
-    // deadline (so it can't pile on while we await this reload's onCompleted/onErrorOccurred), yet if the
-    // worker is killed right after the reload and no outcome event ever arrives, the persisted deadline
-    // lets the watchdog re-issue the recovery - honoring the never-give-up contract. (Clearing nextAt
-    // here would instead strand the record at {count>0, no nextAt, no alarm}, invisible to the watchdog.)
-    const record = await getRecoveryRecord(tabId);
-    // A successful navigation can cancel a retry after Chrome queued its
-    // delivery. An alarm by itself is not evidence that recovery is pending.
-    if (!(record.count > 0)) return;
-    record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
-    await setRecoveryRecord(tabId, record);
-
-    // Re-read fresh state immediately before acting: a stop/pause/recoverMode-off message can land
-    // during the awaits above. Acting on a stale snapshot would resurrect a stopped tab (writing
-    // isActive=true over the stop) or reload a paused/stopped tab.
-    const settings = await getTabState(tabId);
-    if (!settings || !settings.isActive || settings.isPaused || !resolveRecoverMode(settings.recoverMode)) {
-        // Recovery can no longer run for this tab (stopped / paused / turned off). Wipe the retry
-        // record so the schedule-time count increment is not spent without a real reload - otherwise an
-        // aborted attempt would advance the backoff step (and leave a dangling record with no alarm)
-        // without ever having reloaded.
-        await resetRecovery(tabId);
-        return;
-    }
-
-    if (settings.isScheduled && !urlMatchesAnyEnabledSchedule(tab.url)) {
-        await deactivateScheduledTab(tabId, settings);
-        return;
-    }
-    if (!isAllowedByUrlRules(tab.url)) {
-        await resetRecovery(tabId);
-        return;
-    }
+    const record = await claimRecovery(tabId);
+    if (!record) return;
+    const stillPending = async () => {
+        const current = await getRecoveryRecord(tabId);
+        return current.count === record.count && current.nextAt === record.nextAt
+            && !await chrome.alarms.get(recoverAlarmName(tabId));
+    };
 
     try {
-        // Mark as auto-refresh so the subsequent 'complete' in tabLifecycle clears the flag instead of
-        // resetting the user's normal refresh countdown (the recovery reload is extension-initiated).
-        settings.isAutoRefresh = true;
-        await updateTabStorageAndState(tabId, settings);
-        // Hard reload (bypassCache): the previous attempt failed or partially loaded, so refetch fresh
-        // rather than trust a cached/broken copy, independent of the tab's refreshMode.
+        const target = await prepareReload(tabId, stillPending);
+        if (!target || isReloadCancelled(tabId) || isTabClosed(tabId)) {
+            if (await stillPending()) await resetRecovery(tabId);
+            return;
+        }
+        // Never hold the state queue while Chrome reloads the page.
         await chrome.tabs.reload(tabId, { bypassCache: true });
-        // Restore the tab's NORMAL refresh timer if its one-shot alarm fired (and Chrome consumed it)
-        // while this recovery reload held the shared per-tab lock; otherwise it stays lost until the
-        // slower orphan-watchdog grace. No-op when the refresh alarm is still scheduled.
+        if (!isReloadCancelled(tabId)) {
+            await updateIcon(tabId, 'updated');
+            setTimeout(() => {
+                if (!isTabClosed(tabId)) updateIcon(tabId, 'active').catch(() => {});
+            }, 2000);
+        }
+        if (logActivityFunc) logActivityFunc(tabId, `Auto-recovery: reloaded after failed load: ${target.url}`);
+    } catch (error) {
+        if (isTabNotFoundError(error)) markTabAsClosed(tabId);
+        await clearReloadMarker(tabId);
+        if (await stillPending()) await resetRecovery(tabId);
+        if (logActivityFunc) logActivityFunc(tabId, `Auto-recovery reload failed (${error.message})`);
+    } finally {
+        // A regular one-shot may have been consumed while recovery held
+        // the in-flight lock, even if the recovery was cancelled or failed.
         await restoreRefreshAlarmIfConsumed(tabId);
-        await updateIcon(tabId, 'updated', settings.interval);
-        // Revert the icon shortly after, unless the tab closed meanwhile (swallow API errors).
-        setTimeout(() => {
-            if (isTabClosed(tabId)) return;
-            updateIcon(tabId, 'active', settings.interval).catch(() => {});
-        }, 2000);
-        if (logActivityFunc) logActivityFunc(tabId, `Auto-recovery: reloaded after failed load: ${tab.url}`);
-    } catch (e) {
-        settings.isAutoRefresh = false;
-        await updateTabStorageAndState(tabId, settings);
-        // The reload call itself threw, typically because the tab closed mid-flight. nextAt was set to a
-        // future deadline above, but no real reload was actually issued - wiping the record (resetRecovery)
-        // gives a clean abandon and stops the orphan watchdog from re-firing on a throw-aborted dispatch.
-        // A genuinely-failed load will re-trigger via a fresh onErrorOccurred from a future navigation.
-        await resetRecovery(tabId);
-        if (logActivityFunc) logActivityFunc(tabId, `Auto-recovery reload failed: ${tab.url} (${e.message})`);
     }
 }
 

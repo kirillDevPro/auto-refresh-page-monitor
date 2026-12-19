@@ -7,11 +7,11 @@
  * Without one shared lock a recovery reload triggered directly (not via the alarm dispatcher) could race
  * a normal refresh or another recovery for the same tab and cause a duplicate/aborted reload.
  *
- * tryAcquireTab is atomic in JS's single-threaded model (the has()+add() pair has no await between them),
+ * tryAcquireTab is atomic in JS's single-threaded model (the has()+set() pair has no await between them),
  * so two interleaved async callers cannot both acquire the same tab.
  */
 
-const inFlight = new Set();
+const inFlight = new Map(); // tabId -> whether this reload has been superseded
 
 /**
  * Try to mark a tab as having a reload in flight.
@@ -20,8 +20,22 @@ const inFlight = new Set();
  */
 export function tryAcquireTab(tabId) {
     if (inFlight.has(tabId)) return false;
-    inFlight.add(tabId);
+    inFlight.set(tabId, false);
     return true;
+}
+
+/**
+ * Invalidate the current reload if its timer was replaced or cancelled.
+ * The owner retains the lock until its own finally block runs.
+ * @param {number} tabId
+ */
+export function cancelPendingReload(tabId) {
+    if (inFlight.has(tabId)) inFlight.set(tabId, true);
+}
+
+/** @returns {boolean} Whether a newer control superseded this reload. */
+export function isReloadCancelled(tabId) {
+    return inFlight.get(tabId) === true;
 }
 
 /**

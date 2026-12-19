@@ -8,6 +8,7 @@
 import { tabAlarmName, recoverAlarmName, clampInterval, TAB_ALARM_PREFIX } from './constants.js';
 import { resolveJitterPercent } from './settings.js';
 import { applyJitter } from './jitter.js';
+import { cancelPendingReload } from './inFlightTabs.js';
 
 /**
  * Clear a tab's refresh alarms: the canonical `refresh_tab_<tabId>` and, if it
@@ -24,6 +25,7 @@ import { applyJitter } from './jitter.js';
  * @returns {Promise<void>}
  */
 export async function clearTabAlarms(tabId, knownAlarmName) {
+    cancelPendingReload(tabId);
     const canonical = tabAlarmName(tabId);
     try {
         await chrome.alarms.clear(canonical);

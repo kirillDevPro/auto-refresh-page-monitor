@@ -12,6 +12,7 @@ import { STORAGE_QUOTA_BYTES, tabAlarmName, MIN_INTERVAL_SECONDS, MAX_INTERVAL_S
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { recordLastUsedInterval } from './startInterval.js';
+import { cancelPendingReload } from './inFlightTabs.js';
 
 let reapplyScheduledRefreshesToAllTabsFunc;
 let statisticsCollectorInstance;
@@ -170,6 +171,8 @@ export const startRefreshForTab = serializeTabUpdates(async (tabId, opts = {}) =
         alarmName: alarmName
     };
     await scheduleTabRefresh(alarmName, interval, jitterMode, { jitterPercent: jitterPercent });
+    cancelPendingReload(tabId);
+    tabSettings.isAutoRefresh = false;
     delete tabSettings.remainingTimeOnPause;
     const remainingTimeForPopup = await updateTabStorageAndState(tabId, tabSettings);
     await updateIcon(tabId, 'active', interval);
@@ -208,6 +211,7 @@ export const pauseRefreshForTab = serializeTabUpdates(async (tabId) => {
         return { ok: false };
     }
     tabSettings.isPaused = true;
+    tabSettings.isAutoRefresh = false;
     const remainingTimeForPopup = await getRemainingTimeForAlarm(tabAlarmName(tabId));
     tabSettings.remainingTimeOnPause = remainingTimeForPopup;
     // clearTabAlarms, not a bare alarms.clear, is the single teardown: removes the canonical + fallback
@@ -238,6 +242,8 @@ export const resumeRefreshForTab = serializeTabUpdates(async (tabId) => {
         tabSettings.remainingTimeOnPause :
         tabSettings.interval;
     await scheduleTabRefresh(tabAlarmName(tabId), tabSettings.interval, tabSettings.jitterMode, { initialDelaySeconds: resumeDelaySeconds, jitterPercent: tabSettings.jitterPercent });
+    cancelPendingReload(tabId);
+    tabSettings.isAutoRefresh = false;
     delete tabSettings.remainingTimeOnPause;
     const remainingTimeForPopup = await updateTabStorageAndState(tabId, tabSettings);
     await updateIcon(tabId, 'active', tabSettings.interval);

@@ -7,10 +7,11 @@
  * The keepalive alarm also runs missed-alarm, orphaned-alarm, stuck-load, and reconnect sweeps.
  */
 import { getGlobalAppSettings, resolveBypassCache, isGlobalSettingsLoaded, ensureGlobalSettingsLoaded, isAllowedByUrlRules } from './settings.js';
-import { getTabState, updateTabStorageAndState } from './state.js';
+import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { updateIcon, markTabAsClosed, isTabClosed, ensureBadgeTimer } from './iconController.js';
 import { scheduleTabRefresh } from './alarmUtils.js';
-import { tryAcquireTab, releaseTab } from './inFlightTabs.js';
+import { tryAcquireTab, releaseTab, isReloadCancelled, isTabInFlight } from './inFlightTabs.js';
+import { prepareReload } from './reload.js';
 import { isUserActive, isTabFocused } from './activityGuard.js';
 import { ALARM_NAMES, TAB_ALARM_PREFIX, RECOVER_ALARM_PREFIX, tabAlarmName, clampInterval } from './constants.js';
 import { handleKeepaliveAlarm } from './lifecycle.js';
@@ -86,35 +87,96 @@ async function rescheduleAfterFire(tabId, tabSettings) {
 }
 
 /**
- * Finalize a fire: RE-READ the current tab state and only re-arm + persist if the tab is still
- * active and not paused. A stop/pause/mode change can land during the reload
- * await; without this re-read, handleAlarm would write its stale pre-reload snapshot back and
- * resurrect a just-stopped/paused timer - re-creating the very alarm stop had cleared, looping
- * forever for <60s/jittered intervals. Fields this fire legitimately produced (refreshCount,
- * isAutoRefresh) are carried onto the fresh state.
- * @param {number} tabId
- * @param {object} ownedUpdates - fire-produced fields to preserve onto the fresh state
- * @returns {Promise<void>}
+ * Inspect the delivered alarm inside the same queue as start, pause and
+ * resume. A delayed delivery must not clear the user's replacement timer.
  */
-async function finalizeAfterFire(tabId, ownedUpdates) {
-    const fresh = await getTabState(tabId);
-    if (!(fresh && fresh.isActive && !fresh.isPaused)) {
-        // The user stopped/paused before finalization; stop/pause already cleared the alarm.
-        // do not resurrect the timer or overwrite their fresh record with a stale snapshot.
+const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
+    if (isTabClosed(tabId) || isReloadCancelled(tabId)) return;
+    const settings = await getTabState(tabId);
+    if (!settings.isActive || settings.isPaused) {
+        await chrome.alarms.clear(alarm.name);
         return;
     }
-    Object.assign(fresh, ownedUpdates);
-    await rescheduleAfterFire(tabId, fresh);
-    // rescheduleAfterFire arms the alarm with internal awaits; a stop/pause could land
-    // during that window. Re-read once more and write the active snapshot ONLY if the tab is
-    // still active; otherwise do NOT write (writing would resurrect a stopped timer). We deliberately
-    // do NOT clear the alarm in the else branch: if a stop arrived during arming, the leftover alarm
-    // is harmless: handleAlarm on its next fire will see isActive=false and clear it without reloading.
-    // Clearing it here, by contrast, would wipe an alarm a concurrent start may have just armed (a zombie).
-    const recheck = await getTabState(tabId);
-    if (recheck && recheck.isActive && !recheck.isPaused) {
-        await updateTabStorageAndState(tabId, fresh);
+    if (force) {
+        const live = await chrome.alarms.get(alarm.name);
+        if (!live || live.scheduledTime !== alarm.scheduledTime) return;
+        await chrome.alarms.clear(alarm.name);
     }
+    // Preserve a consumed one-shot while the worker retries a cold read.
+    if (!isGlobalSettingsLoaded()) {
+        await rescheduleAfterFire(tabId, settings);
+        return;
+    }
+    const { url } = await chrome.tabs.get(tabId);
+    if (settings.isScheduled && url && urlMatchesAnyEnabledScheduleFunc &&
+        !urlMatchesAnyEnabledScheduleFunc(url) && deactivateScheduledTabFunc) {
+        await deactivateScheduledTabFunc(tabId, settings,
+            `Deactivated scheduled refresh — tab no longer matches any rule: ${url}`);
+        return;
+    }
+    return { settings, url };
+});
+
+/**
+ * Apply only the outcome to the latest state. In particular a fast 'complete'
+ * may have already cleared isAutoRefresh before tabs.reload resolves.
+ * @param {number} tabId
+ * @param {boolean|undefined} success - Undefined for skipped cycles.
+ */
+const finalizeAfterFire = serializeTabUpdates(async (tabId, success) => {
+    if (isTabClosed(tabId) || isReloadCancelled(tabId)) return;
+    const fresh = await getTabState(tabId);
+    if (!fresh.isActive || fresh.isPaused) return;
+    if (success) fresh.refreshCount = (fresh.refreshCount || 0) + 1;
+    if (success === false) fresh.isAutoRefresh = false;
+    await rescheduleAfterFire(tabId, fresh);
+    await updateTabStorageAndState(tabId, fresh);
+});
+
+/**
+ * Decide whether to refresh the current page. Focus and idle checks must
+ * never block a pause or stop. Only actual reload attempts contribute stats.
+ * @returns {Promise<boolean|undefined>} True for success, false for failure,
+ *     undefined for a skipped cycle.
+ */
+async function refreshIfAllowed(tabId, { settings, url }) {
+    if (!isAllowedByUrlRules(url)) {
+        if (logActivityFunc) logActivityFunc(tabId, `Skipped refresh for ${url} due to rules.`);
+        return;
+    }
+    if (getGlobalAppSettings().pauseWhileActiveEnabled === true &&
+        await isTabFocused(tabId) && await isUserActive()) return;
+
+    // Deduplicate a delayed real delivery after the watchdog's synthetic fire.
+    const last = recentlyRefreshedTabs.get(tabId);
+    const dedupMs = Math.max(Math.min(settings.interval * 500, 30000), 5000);
+    if (last && Date.now() - last < dedupMs) return;
+
+    const target = await prepareReload(tabId);
+    if (!target || isReloadCancelled(tabId) || isTabClosed(tabId)) return;
+    const { interval, refreshMode, soundEnabled } = target.settings;
+    recentlyRefreshedTabs.set(tabId, Date.now());
+    try {
+        await chrome.tabs.reload(tabId, { bypassCache: resolveBypassCache(refreshMode) });
+    } catch (error) {
+        recentlyRefreshedTabs.delete(tabId);
+        if (logActivityFunc) logActivityFunc(tabId, `Failed to refresh: ${target.url} (Error: ${error.message})`);
+        statisticsCollectorInstance?.recordRefresh(tabId, target.url, interval, false);
+        return false;
+    }
+
+    statisticsCollectorInstance?.recordRefresh(tabId, target.url, interval, true);
+    if (logActivityFunc) logActivityFunc(tabId, `Refreshed: ${target.url} (Interval: ${interval}s)`);
+    if (!isReloadCancelled(tabId) && !isTabClosed(tabId)) {
+        await updateIcon(tabId, 'updated');
+        setTimeout(() => {
+            if (!isTabClosed(tabId)) updateIcon(tabId, 'active').catch(() => {});
+        }, 2000);
+        if (soundEnabled && playNotificationSoundFunc) {
+            playNotificationSoundFunc().catch(e => console.warn('Sound playback failed:', e.message));
+        }
+    }
+    return true;
 }
 
 /**
@@ -178,171 +240,33 @@ async function handleAlarm(alarm, opts = {}) {
         return;
     }
 
-    // After a COLD start the in-memory globalAppSettings are still defaults (onChanged stays silent
-    // without a write), yet whitelist/blacklist and resolveBypassCache are read right here, on the fire.
-    // Load settings once - like tabLifecycle.js - otherwise the first fire after wake-up judges by
-    // seed defaults (could bypass whitelist/blacklist and pick the wrong cache mode).
-    await ensureGlobalSettingsLoaded('refreshAlarm');
-
-    // Early exit if tab is known to be closed; avoid unnecessary API calls.
     if (isTabClosed(tabId)) {
         if (cleanupRefresherFunc) await cleanupRefresherFunc(tabId).catch(() => {});
         return;
     }
 
-    // Per-tab in-flight guard: forceCheckAlarmForTab (the 1s badge timer) calls handleAlarm
-    // OUTSIDE the checkAndHandleMissedAlarms re-entrancy guard, so a single tab could be processed
-    // twice concurrently. The shared lock also serializes against recovery reloads (doRecoveryReload),
-    // and makes the dedup map a backstop, not the sole defense against a double reload.
+    // Only the owner of the reload lock may clear an overdue alarm. If
+    // recovery is busy, leave the alarm intact for the next badge tick.
     if (!tryAcquireTab(tabId)) return;
-
     try {
-        // Forced badge-timer rescue: after THIS dispatch owns the per-tab lock, clear the overdue
-        // alarm so finalizeAfterFire's existence-based rescheduleAfterFire re-arms it fresh (advancing
-        // scheduledTime so the countdown recovers - for one-shot AND periodic alarms; clearing a periodic
-        // alarm also cancels Chrome's pending delivery). Clearing UNDER the lock (not before dispatch) is
-        // what makes this safe: if the lock were busy - e.g. a concurrent recovery reload, which does NOT
-        // re-arm the refresh alarm - handleAlarm already returned at the tryAcquireTab guard above, BEFORE
-        // this clear, leaving the alarm intact so the timer is never lost; the next badge zero-tick retries.
-        // recentlyRefreshedTabs remains the backstop if Chrome had already queued the original onAlarm event.
-        if (opts.clearBeforeReschedule) {
-            await chrome.alarms.clear(alarm.name);
+        await ensureGlobalSettingsLoaded('refreshAlarm');
+        const fire = await inspectFire(tabId, alarm, opts.clearBeforeReschedule);
+        if (!fire) return;
+        let outcome;
+        try {
+            outcome = await refreshIfAllowed(tabId, fire);
+        } catch (error) {
+            if (isTabNotFoundError(error)) throw error;
+            console.warn(`Failed to prepare refresh for tab ${tabId}:`, error.message);
+            outcome = false;
         }
-
-        // First, check if the tab exists (errors are thrown as exceptions with Promise API)
-        const tab = await chrome.tabs.get(tabId);
-
-        // If tab object is somehow null/undefined, cleanup and exit
-        if (!tab) {
-            if (cleanupRefresherFunc) await cleanupRefresherFunc(tabId).catch(() => {});
-            return;
-        }
-
-        // Proceed if tab exists
-        let tabSettings = await getTabState(tabId);
-        if (tabSettings && tabSettings.isActive && !tabSettings.isPaused) {
-            // A cold worker has no safe URL decision until the first read
-            // succeeds. Keep the timer alive for a later retry.
-            if (!isGlobalSettingsLoaded()) {
-                await rescheduleAfterFire(tabId, tabSettings);
-                return;
-            }
-            const url = tab.url;
-
-            // SPA guard: a scheduled (URL-pattern) refresh must fire only while the tab still matches
-            // its rule. Home Assistant and similar SPAs navigate via the History API WITHOUT a 'complete'
-            // event, so an armed alarm could carry the reload onto an unrelated page. We re-check the live
-            // URL and, on mismatch, deactivate the tab without reloading, mirroring the deactivation in
-            // applyScheduledRefreshIfNeeded. `url &&`: when tab.url is empty (tab mid-navigation) the URL
-            // is unknown; do not deactivate based on it. Manual (non-scheduled) refreshes are deliberately
-            // tab-bound and skip this gate.
-            if (tabSettings.isScheduled && url && urlMatchesAnyEnabledScheduleFunc &&
-                !urlMatchesAnyEnabledScheduleFunc(url) && deactivateScheduledTabFunc) {
-                await deactivateScheduledTabFunc(tabId, tabSettings,
-                    `Deactivated scheduled refresh — tab no longer matches any rule: ${url}`);
-                return;
-            }
-
-            const currentGlobalSettings = getGlobalAppSettings();
-            let allowRefresh = isAllowedByUrlRules(url);
-
-            // Smart pause: when enabled, SKIP this refresh cycle only for the tab the user is ACTUALLY
-            // VIEWING (the active tab of the focused window) WHILE they are active (chrome.idle reports
-            // 'active'), so an auto-reload never interrupts active work on the page in front of them
-            // (typing in a form, scrolling an article). Background tabs the user is not looking at always
-            // refresh - chrome.idle alone is system-wide, so the isTabFocused gate is what keeps the skip
-            // from blocking every tab while the user works elsewhere. isTabFocused is checked first: a
-            // background tab returns false without the extra idle query, and it re-reads the tab fresh so a
-            // focus change during the earlier awaits is honored at decision time. The cycle is skipped, not
-            // deferred - finalizeAfterFire below still re-arms, so the next interval tries again. Auto-recovery
-            // reloads (navigationRecovery) deliberately bypass this gate: they fix a broken page, not active work.
-            // Deliberately NOT written to the activity log: on short intervals an active user would flood the
-            // capped 200-entry log; a console line is enough for debugging.
-            let skippedForActivity = false;
-            if (allowRefresh && currentGlobalSettings.pauseWhileActiveEnabled === true
-                    && await isTabFocused(tabId) && await isUserActive()) {
-                allowRefresh = false;
-                skippedForActivity = true;
-                console.debug(`Smart pause: skipped refresh for focused tab ${tabId} (user active): ${url}`);
-            }
-
-            if (allowRefresh) {
-                // Dedup: skip if this tab was already refreshed recently.
-                // Window: min 5s, max 30s - safe for packed-floor short intervals and long timers.
-                const lastRefreshTime = recentlyRefreshedTabs.get(tabId);
-                const dedupWindowMs = Math.max(Math.min(tabSettings.interval * 500, 30000), 5000);
-                if (lastRefreshTime && (Date.now() - lastRefreshTime) < dedupWindowMs) {
-                    // Already refreshed recently (by missed-alarm check or duplicate alarm), skip reload.
-                    // Still reschedule for the next cycle (one-shot for <60s or any jittered interval).
-                    await finalizeAfterFire(tabId, {
-                        isAutoRefresh: tabSettings.isAutoRefresh,
-                        refreshCount: tabSettings.refreshCount
-                    });
-                    return;
-                }
-
-                try {
-                    // Mark as auto-refresh before reload so tabLifecycle can distinguish from manual refresh
-                    tabSettings.isAutoRefresh = true;
-                    await updateTabStorageAndState(tabId, tabSettings);
-                    // Set dedup timestamp before reload to prevent a TOCTOU race
-                    // when both missed-alarm check and real alarm pass dedup simultaneously
-                    recentlyRefreshedTabs.set(tabId, Date.now());
-                    // bypassCache=true equals Ctrl+Shift+R (hard reload). Per-tab refreshMode
-                    // ('hard'/'normal') overrides the global default; 'default' falls back to it.
-                    await chrome.tabs.reload(tabId, { bypassCache: resolveBypassCache(tabSettings.refreshMode) });
-                    tabSettings.refreshCount = (tabSettings.refreshCount || 0) + 1;
-                    await updateIcon(tabId, 'updated', tabSettings.interval);
-                    // Race-condition guard: if the tab closes within 2 seconds, do not call the
-                    // chrome.action API and swallow any rejection so Chrome does not log
-                    // "Unchecked runtime.lastError".
-                    setTimeout(() => {
-                        if (isTabClosed(tabId)) return;
-                        updateIcon(tabId, 'active', tabSettings.interval).catch(() => {});
-                    }, 2000);
-                    if (tabSettings.soundEnabled && playNotificationSoundFunc) {
-                        playNotificationSoundFunc().catch(e => console.warn('Sound playback failed:', e.message));
-                    }
-                    if (logActivityFunc) logActivityFunc(tabId, `Refreshed: ${url} (Interval: ${tabSettings.interval}s)`);
-
-                    if (statisticsCollectorInstance) {
-                        // Fire-and-forget: the write is serialized by an internal queue and catches its
-                        // own errors; we do not block the hot reload path by awaiting it.
-                        statisticsCollectorInstance.recordRefresh(tabId, url, tabSettings.interval, true);
-                    }
-                } catch (refreshError) {
-                    // Remove dedup entry so the next alarm can refresh this tab
-                    recentlyRefreshedTabs.delete(tabId);
-                    // Reset auto-refresh flag on error to ensure next manual refresh works correctly
-                    tabSettings.isAutoRefresh = false;
-                    await updateTabStorageAndState(tabId, tabSettings);
-
-                    if (logActivityFunc) logActivityFunc(tabId, `Failed to refresh: ${url} (Error: ${refreshError.message})`);
-
-                    if (statisticsCollectorInstance) {
-                        statisticsCollectorInstance.recordRefresh(tabId, url, tabSettings.interval, false);
-                    }
-                }
-            } else if (!skippedForActivity) {
-                if (logActivityFunc) logActivityFunc(tabId, `Skipped refresh for ${url} due to rules.`);
-            }
-            // Re-arm and persist via finalizeAfterFire, which first re-reads fresh state so a
-            // stop/pause/mode-change that landed during the reload await is honored rather than
-            // clobbered by this stale snapshot (see finalizeAfterFire).
-            await finalizeAfterFire(tabId, {
-                isAutoRefresh: tabSettings.isAutoRefresh,
-                refreshCount: tabSettings.refreshCount
-            });
-        } else {
-            // A delivery queued before pause/stop can arrive after the control
-            // completed. Discard its alarm without destroying resumable state.
-            await chrome.alarms.clear(alarm.name);
-        }
+        await finalizeAfterFire(tabId, outcome);
     } catch (error) {
-        // This outer catch handles errors from chrome.tabs.get, meaning the tab likely closed.
         if (isTabNotFoundError(error)) {
-            markTabAsClosed(tabId); // Prevent further API calls for this tab
+            markTabAsClosed(tabId);
             if (cleanupRefresherFunc) await cleanupRefresherFunc(tabId).catch(() => {});
+        } else {
+            console.warn(`Refresh alarm failed for tab ${tabId}:`, error.message);
         }
     } finally {
         releaseTab(tabId);
@@ -458,6 +382,55 @@ async function checkAndHandleMissedAlarms() {
 }
 
 /**
+ * Inspect and repair one timer atomically with respect to controls. An
+ * in-flight reload owns its own re-arm and can leave the alarm briefly absent.
+ */
+const checkOrphanedTab = serializeTabUpdates(async (tabId, url, now) => {
+    if (isTabClosed(tabId) || isTabInFlight(tabId)) return;
+    const settings = await getTabState(tabId);
+    // !interval guards against clampInterval(null)=30 (Number(null)===0 -> MIN) on a half-reset
+    // record (isActive=true but interval=null) - otherwise we would arm a phantom 30s timer.
+    if (!settings || !settings.isActive || settings.isPaused || !settings.interval) return;
+
+    const alarmName = tabAlarmName(tabId);
+    const existingAlarm = await chrome.alarms.get(alarmName);
+    if (existingAlarm) {
+        // The alarm is alive - the timer is not lost. But the 1s badge countdown (setInterval)
+        // may have died on SW suspension; on a bare wake-up (no re-bootstrap) there is nothing to
+        // restart it - revive the orphaned badge timer without touching the alarm itself.
+        await ensureBadgeTimer(tabId, settings, existingAlarm);
+        return;
+    }
+
+    const stored = await chrome.storage.local.get(`tab_${tabId}_lastArmed`);
+    const lastArmed = stored[`tab_${tabId}_lastArmed`] || 0;
+    // No arming stamp => not our orphan: stopped/closed (clearTabAlarms removed the stamp) or a
+    // legacy tab from before this feature. Re-arming would resurrect a stopped timer - skip.
+    if (!lastArmed) return;
+    const interval = clampInterval(settings.interval);
+    const graceMs = interval * 1500 + 10000; // interval*1.5s + 10s margin
+    if ((now - lastArmed) < graceMs) return; // armed recently / mid re-arm
+
+    // A scheduled tab whose live URL drifted off its pattern (SPA pushState) is NOT re-armed -
+    // otherwise one extra reload of an unrelated page before the fire-time SPA guard removes it.
+    // We mirror the guard from handleAlarm: on mismatch, deactivate here.
+    if (settings.isScheduled && url && urlMatchesAnyEnabledScheduleFunc &&
+        !urlMatchesAnyEnabledScheduleFunc(url) && deactivateScheduledTabFunc) {
+        await deactivateScheduledTabFunc(tabId, settings,
+            `Deactivated orphaned scheduled refresh — tab no longer matches any rule: ${url}`);
+        return;
+    }
+
+    console.warn(`Orphaned alarm: tab ${tabId} active but alarm missing — re-arming (${interval}s)`);
+    if (logActivityFunc) logActivityFunc(tabId, `Recovered lost auto-refresh timer (${interval}s)`);
+
+    settings.interval = interval;
+    await scheduleTabRefresh(alarmName, interval, settings.jitterMode, { jitterPercent: settings.jitterPercent });
+    await updateTabStorageAndState(tabId, settings);
+    await updateIcon(tabId, 'active', interval);
+});
+
+/**
  * Watchdog for VANISHED alarms of active tabs. In the same pass over live tabs it also revives
  * orphaned 1s badge timers of tabs whose alarm is still alive - their setInterval dies on SW
  * suspension, and on a bare wake-up without re-bootstrap the countdown would otherwise freeze
@@ -494,47 +467,11 @@ export async function checkAndRearmOrphanedAlarms() {
         for (const tab of tabs) {
             if (!tab || !Number.isInteger(tab.id) || tab.id <= 0) continue;
 
-            const settings = await getTabState(tab.id);
-            // !interval guards against clampInterval(null)=30 (Number(null)===0 -> MIN) on a half-reset
-            // record (isActive=true but interval=null) - otherwise we would arm a phantom 30s timer.
-            if (!settings || !settings.isActive || settings.isPaused || !settings.interval) continue;
-
-            const alarmName = tabAlarmName(tab.id);
-            const existingAlarm = await chrome.alarms.get(alarmName);
-            if (existingAlarm) {
-                // The alarm is alive - the timer is not lost. But the 1s badge countdown (setInterval)
-                // may have died on SW suspension; on a bare wake-up (no re-bootstrap) there is nothing to
-                // restart it - revive the orphaned badge timer without touching the alarm itself.
-                await ensureBadgeTimer(tab.id, settings, existingAlarm);
-                continue;
+            try {
+                await checkOrphanedTab(tab.id, tab.url, now);
+            } catch (error) {
+                console.warn(`Orphan check failed for tab ${tab.id}:`, error.message);
             }
-
-            const stored = await chrome.storage.local.get(`tab_${tab.id}_lastArmed`);
-            const lastArmed = stored[`tab_${tab.id}_lastArmed`] || 0;
-            // No arming stamp => not our orphan: stopped/closed (clearTabAlarms removed the stamp) or a
-            // legacy tab from before this feature. Re-arming would resurrect a stopped timer - skip.
-            if (!lastArmed) continue;
-            const interval = clampInterval(settings.interval);
-            const graceMs = interval * 1500 + 10000; // interval*1.5s + 10s margin
-            if ((now - lastArmed) < graceMs) continue; // armed recently / mid re-arm
-
-            // A scheduled tab whose live URL drifted off its pattern (SPA pushState) is NOT re-armed -
-            // otherwise one extra reload of an unrelated page before the fire-time SPA guard removes it.
-            // We mirror the guard from handleAlarm: on mismatch, deactivate here.
-            if (settings.isScheduled && tab.url && urlMatchesAnyEnabledScheduleFunc &&
-                !urlMatchesAnyEnabledScheduleFunc(tab.url) && deactivateScheduledTabFunc) {
-                await deactivateScheduledTabFunc(tab.id, settings,
-                    `Deactivated orphaned scheduled refresh — tab no longer matches any rule: ${tab.url}`);
-                continue;
-            }
-
-            console.warn(`Orphaned alarm: tab ${tab.id} active but alarm missing — re-arming (${interval}s)`);
-            if (logActivityFunc) logActivityFunc(tab.id, `Recovered lost auto-refresh timer (${interval}s)`);
-
-            settings.interval = interval;
-            await scheduleTabRefresh(alarmName, interval, settings.jitterMode, { jitterPercent: settings.jitterPercent });
-            await updateTabStorageAndState(tab.id, settings);
-            await updateIcon(tab.id, 'active', interval);
         }
     } catch (error) {
         console.error('Error checking for orphaned alarms:', error);
