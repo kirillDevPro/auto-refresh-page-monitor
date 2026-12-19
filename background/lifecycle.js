@@ -34,25 +34,28 @@ export function initializeLifecycle(deps) {
  * Setup the keepalive alarm. NB: a periodic alarm does NOT keep the SW alive between
  * fires — it wakes the SW (~every 30s; Chrome clamps periods < 0.5 min) and runs the
  * handler, which performs the sweep of missed alarms and the suspension check.
+ * @returns {Promise<boolean>} True when a periodic wake-up is registered.
  */
 export async function setupKeepaliveAlarm() {
     try {
         const existing = await chrome.alarms.get(ALARM_NAMES.KEEPALIVE).catch(() => undefined);
-        if (existing?.periodInMinutes === KEEPALIVE_INTERVAL_MINUTES) return;
+        if (existing?.periodInMinutes === KEEPALIVE_INTERVAL_MINUTES) return true;
         await chrome.alarms.create(ALARM_NAMES.KEEPALIVE, {
             delayInMinutes: KEEPALIVE_INTERVAL_MINUTES,
             periodInMinutes: KEEPALIVE_INTERVAL_MINUTES
         });
         console.log(`Keepalive alarm created (${KEEPALIVE_INTERVAL_MINUTES} min intervals)`);
+        return true;
     } catch (error) {
         console.error('Failed to setup keepalive alarm:', error);
+        return false;
     }
 }
 
 /**
  * Handle the keepalive alarm tick: detect a prior suspension and run health/storage checks.
  * The alarm wakes the SW to run this handler; it does not hold the SW alive between ticks.
- * @returns {Promise<boolean>} Whether this tick can run the timer sweeps.
+ * @returns {Promise<boolean>} Whether initialization succeeded.
  */
 export async function handleKeepaliveAlarm() {
     const now = Date.now();
@@ -146,12 +149,14 @@ async function bootstrap() {
 
     try {
         console.log('Starting bootstrap');
-        await setupKeepaliveAlarm();
-
-        // Call the main initialization function from dependencies
-        if (dependencies.mainInitialize) {
-            await dependencies.mainInitialize();
+        let armed = await setupKeepaliveAlarm();
+        try {
+            if (dependencies.mainInitialize) await dependencies.mainInitialize();
+        } finally {
+            // Restoring timers can free a slot by removing obsolete alarms.
+            if (!armed) armed = await setupKeepaliveAlarm();
         }
+        if (!armed) throw new Error('Failed to register the keepalive alarm');
 
         // Mark as initialized only AFTER all async work completes successfully
         initialized = true;

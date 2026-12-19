@@ -153,7 +153,9 @@ async function finalizeAfterFire(tabId, ownedUpdates) {
 async function handleAlarm(alarm, opts = {}) {
     // Handle keepalive alarm for service worker lifecycle management.
     if (alarm.name === ALARM_NAMES.KEEPALIVE) {
-        if (!await handleKeepaliveAlarm()) return;
+        // A single tab may have failed to restore. The other tabs still
+        // need their checks whenever the URL filters are available.
+        if (!await handleKeepaliveAlarm() && !isGlobalSettingsLoaded()) return;
         await checkAndHandleMissedAlarms();
         // Watchdog: active tabs whose alarm vanished entirely. A consumed one-shot (jitter, or a
         // 30-59s interval) disappears from chrome.alarms.getAll() after SW sleep/death, so

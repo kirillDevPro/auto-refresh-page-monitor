@@ -237,11 +237,18 @@ async function restoreManualTimer(tabId, url, settings) {
  */
 async function reapplyTimers(restoreManual) {
     const tabs = await chrome.tabs.query({});
+    let firstFailure;
     for (const tab of tabs) {
         if (tab.id && isRefreshableUrl(tab.url)) {
-            await applyScheduledRefreshIfNeeded(tab.id, tab.url, restoreManual);
+            try {
+                await applyScheduledRefreshIfNeeded(tab.id, tab.url, restoreManual);
+            } catch (error) {
+                // Finish the other tabs before signaling that startup needs a retry.
+                firstFailure ??= error;
+            }
         }
     }
+    if (firstFailure) throw firstFailure;
 }
 
 /** Restore scheduled timers and, unless opted out, manual timers on startup. */
