@@ -101,11 +101,12 @@ const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
         const live = await chrome.alarms.get(alarm.name);
         if (!live || live.scheduledTime !== alarm.scheduledTime) return;
         await chrome.alarms.clear(alarm.name);
-    } else if (alarm.periodInMinutes === undefined) {
+    } else {
         // Chrome consumes one-shots before dispatch. A future alarm with the
-        // same name belongs to a newer start or resume, never this delivery.
+        // same name is a replacement unless it is the next period of this alarm.
         const live = await chrome.alarms.get(alarm.name);
-        if (live && live.scheduledTime > Date.now()) return;
+        if (live && live.scheduledTime > Date.now() &&
+            (alarm.periodInMinutes === undefined || live.periodInMinutes !== alarm.periodInMinutes)) return;
     }
     // Preserve a consumed one-shot while the worker retries a cold read.
     if (!isGlobalSettingsLoaded()) {

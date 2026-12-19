@@ -21,6 +21,7 @@ import { toggleRefreshForTab, togglePauseForTab } from './messageHandler.js';
 import { isRefreshableUrl } from './scheduler.js';
 import { bulkToggleWindow, bulkToggleGroup } from './bulkActions.js';
 import { runControl } from './controlQueue.js';
+import { cancelPendingReload } from './inFlightTabs.js';
 
 /** Start the tab's timer, or stop it if one is already running. */
 const TOGGLE_REFRESH = 'toggle-refresh';
@@ -97,22 +98,14 @@ async function handleCommand(command, tab) {
     const scopeHandler = SCOPE_COMMAND_HANDLERS[command];
     if (!tabHandler && !scopeHandler) return;
 
-    const target = await resolveTargetTab(tab);
-    if (!target) return;
-
-    if (tabHandler) {
-        // The prerequisites (a refreshable URL, loaded settings) gate only the START/RESUME side, which
-        // each handler applies itself. Do NOT pre-gate here: stopping and pausing must work even on a
-        // tab that navigated to chrome:// or during a degraded settings read — otherwise a running
-        // timer could not be stopped by shortcut.
-        await runControl(() => tabHandler(target));
-        return;
-    }
-
-    // Scope command: the bulk handlers gate their own START side (ensureGlobalSettingsLoaded) and the STOP
-    // side needs no settings; the scope acts on a COLLECTION, so the active tab itself need not be
-    // refreshable. No gate here.
-    await scopeHandler(target);
+    if (tabHandler && tab?.id) cancelPendingReload(tab.id);
+    // Reserve the command's position before resolving a missing target. A
+    // fallback lookup is exclusive since we don't yet know which tab it affects.
+    const lookup = resolveTargetTab(tab);
+    return runControl(async () => {
+        const target = await lookup;
+        if (target) await (tabHandler || scopeHandler)(target);
+    }, !!scopeHandler || !tab?.id);
 }
 
 /**

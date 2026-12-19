@@ -222,29 +222,26 @@ async function applyBulkAction(scope, id, action) {
     return { scope, ...result, skipped, total };
 }
 
-/** A rejected query or start must not block later actions. */
-function queueBulkAction(scope, id, action) {
-    return runControl(() => applyBulkAction(scope, id, action), true);
-}
-
-/** Toggle every tab in the current window, including paused timers. */
+/** Window shortcut. The command handler already owns the bulk queue. */
 export function bulkToggleWindow(windowId) {
-    return queueBulkAction('window', windowId, 'toggle');
+    return applyBulkAction('window', windowId, 'toggle');
 }
 
-/** Toggle the active tab's group, or do nothing for an ungrouped tab. */
+/** Group shortcut. The command handler already owns the bulk queue. */
 export function bulkToggleGroup(groupId) {
-    return queueBulkAction('group', groupId, 'toggle');
+    return applyBulkAction('group', groupId, 'toggle');
 }
 
 /** Dispatch a window or group action from the popup. */
-export async function handleBulkMessage(request) {
-    switch (request.action) {
-        case BULK_START_WINDOW: return queueBulkAction('window', request.windowId, 'start');
-        case BULK_STOP_WINDOW: return queueBulkAction('window', request.windowId, 'stop');
-        case BULK_START_GROUP: return queueBulkAction('group', request.groupId, 'start');
-        case BULK_STOP_GROUP: return queueBulkAction('group', request.groupId, 'stop');
-        case BULK_TOGGLE_GROUP: return bulkToggleGroup(request.groupId);
-        default: return null;
-    }
+export function handleBulkMessage(request) {
+    return runControl(() => {
+        switch (request.action) {
+            case BULK_START_WINDOW: return applyBulkAction('window', request.windowId, 'start');
+            case BULK_STOP_WINDOW: return applyBulkAction('window', request.windowId, 'stop');
+            case BULK_START_GROUP: return applyBulkAction('group', request.groupId, 'start');
+            case BULK_STOP_GROUP: return applyBulkAction('group', request.groupId, 'stop');
+            case BULK_TOGGLE_GROUP: return bulkToggleGroup(request.groupId);
+            default: return null;
+        }
+    }, true);
 }

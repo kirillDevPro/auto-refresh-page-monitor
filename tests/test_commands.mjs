@@ -138,6 +138,9 @@ const dispatch = (cmd, tab) => capturedCommandListener(cmd, tab);
     }
     await Promise.all([dispatch('bulk-toggle-window', tab), dispatch('toggle-pause', tab)]);
     eq((await state.getTabState(41)).isPaused, true, 'pause waits for the preceding window toggle');
+    await msg.stopRefreshForTab(41);
+    await Promise.all([dispatch('bulk-toggle-window', undefined), dispatch('toggle-pause', tab)]);
+    eq((await state.getTabState(41)).isPaused, true, 'pause waits for a preceding active-tab lookup');
 }
 
 // non-refreshable active tab: TAB command ignored, no throw

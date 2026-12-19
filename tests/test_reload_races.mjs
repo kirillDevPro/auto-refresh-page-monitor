@@ -10,13 +10,14 @@ import { loadGlobalSettings, updateGlobalAppSettings } from '../background/setti
 import { applyScheduledRefreshIfNeeded, deactivateScheduledTab, urlMatchesAnyEnabledSchedule } from '../background/scheduler.js';
 import { pauseRefreshForTab, resumeRefreshForTab, startRefreshForTab, stopRefreshForTab, setupMessageHandler } from '../background/messageHandler.js';
 import { clearBadgeTimer } from '../background/iconController.js';
+import { BULK_ACTIONS, handleBulkMessage } from '../background/bulkActions.js';
 
 globalThis.self = { addEventListener() {} };
 initializeStateManagement({ updateIconBadge: async () => {} });
 initializeNavigationRecovery({});
 initializeAlarmHandler({ deactivateScheduledTab, urlMatchesAnyEnabledSchedule, handleRecoveryAlarm });
 initializeTabLifecycleHandlers({ applyScheduledRefreshIfNeeded });
-setupMessageHandler({});
+setupMessageHandler({ bulkActions: { actions: BULK_ACTIONS, handle: handleBulkMessage } });
 await loadGlobalSettings();
 const url = 'https://app.example/public';
 const protectedUrl = 'https://app.example/private';
@@ -326,6 +327,59 @@ await check(25, 'a later failure survives cleanup of an earlier successful navig
     assert.equal(local[key]?.count, 1);
     assert.ok(alarms.has(recoverAlarmName(id)));
 });
+
+await check(26, 'an earlier periodic fire cannot preempt a replacement one-shot', async id => {
+    await startRefreshForTab(id, { interval: 120, jitterMode: 'off' });
+    const old = { ...alarms.get(tabAlarmName(id)), scheduledTime: Date.now() - 1 };
+    await startRefreshForTab(id, { interval: 45, jitterMode: 'off' });
+    await chrome.alarms.onAlarm.fire(old);
+    assert.equal(reloads.some(r => r.id === id), false);
+    assert.equal(local.tab_26.refreshCount, 0);
+});
+
+for (const recovery of [true, false]) {
+    await check(recovery ? 27 : 28, 'replacement during the URL check, recovery=' + recovery, async id => {
+        let restart;
+        chrome.tabs.get = async tabId => {
+            if (local['tab_' + tabId]?.isAutoRefresh) {
+                restart = startRefreshForTab(tabId, { interval: 600, recoverMode: 'off' });
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            return getTab(tabId);
+        };
+        await fire(id, recovery);
+        assert.ok((await restart).ok);
+        assert.equal(reloads.some(r => r.id === id), false);
+        assert.equal(local['tab_' + id].interval, 600);
+    });
+
+    await check(recovery ? 29 : 30, 'stop interrupts despite a pending batch, recovery=' + recovery, async id => {
+        const query = chrome.tabs.query;
+        const release = Promise.withResolvers();
+        const send = payload => new Promise(resolve => chrome.runtime.onMessage.fire(payload, {}, resolve));
+        chrome.tabs.query = async () => { await release.promise; return []; };
+        let stop;
+        try {
+            const batch = send({ action: 'bulkStopWindow', windowId: 2 });
+            chrome.tabs.get = async tabId => {
+                if (local['tab_' + tabId]?.isAutoRefresh) {
+                    stop = send({ action: 'stop', tabId });
+                    await new Promise(resolve => setImmediate(resolve));
+                }
+                return getTab(tabId);
+            };
+            await fire(id, recovery);
+            release.resolve();
+            await batch;
+            assert.equal((await stop).status, 'stopped');
+            stopped(id);
+            assert.equal(reloads.some(r => r.id === id), false);
+        } finally {
+            release.resolve();
+            chrome.tabs.query = query;
+        }
+    });
+}
 
 console.log(`Reload races: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

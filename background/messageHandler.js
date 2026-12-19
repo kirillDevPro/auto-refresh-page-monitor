@@ -109,6 +109,11 @@ export function setupMessageHandler(dependencies) {
             return true;
         }
 
+        if (request.action === 'pause' || request.action === 'stop' ||
+            (request.action === 'start' && sanitizeInterval(request.interval) !== null)) {
+            // Interrupt before waiting for a bulk operation in another window.
+            cancelPendingReload(tabId);
+        }
         runControl(() => handleTabMessage(request, tabId, sendResponse)).catch((error) => {
             console.error('handleTabMessage error:', error);
             try { sendResponse({ status: "error", message: error.message }); } catch (e) { /* port closed */ }
@@ -286,7 +291,14 @@ async function stopTimer(tabId) {
 
 // Public controls share the tab queue. Toggles choose and run the underlying
 // operation in one turn, so consecutive keypresses observe each other's result.
-export const startRefreshForTab = serializeTabUpdates(startTimer);
+const queuedStart = serializeTabUpdates(startTimer);
+
+/** A valid replacement supersedes an earlier reload even before it acquires the tab queue. */
+export function startRefreshForTab(tabId, opts = {}) {
+    if (sanitizeInterval(opts.interval) !== null) cancelPendingReload(tabId);
+    return queuedStart(tabId, opts);
+}
+
 export const resumeRefreshForTab = serializeTabUpdates(resumeTimer);
 
 /** Cancel a pending reload immediately, even when its final check owns the queue. */

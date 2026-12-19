@@ -19,6 +19,7 @@ import { getGlobalAppSettings, isGlobalSettingsLoaded, loadGlobalSettings } from
 import { INTERVAL_PRESETS } from '../shared/intervalPresets.js';
 import { loadMenuLocale, tMenu } from './i18n.js';
 import { runControl } from './controlQueue.js';
+import { cancelPendingReload } from './inFlightTabs.js';
 
 // Menu item ids (namespaced to avoid clashes with any future menus).
 const PARENT_ID = 'pau_ctx_parent';
@@ -227,7 +228,12 @@ async function handleStorageChange(changes, area) {
 export function initializeContextMenu() {
     if (!chrome.contextMenus) return;
 
-    chrome.contextMenus.onClicked.addListener((info, tab) => runControl(() => handleClick(info, tab)));
+    chrome.contextMenus.onClicked.addListener((info, tab) => {
+        if (tab && (info.menuItemId === STOP_ID || info.menuItemId === PAUSE_ID)) {
+            cancelPendingReload(tab.id);
+        }
+        return runControl(() => handleClick(info, tab));
+    });
 
     // Keep the menu in sync with whichever tab the user will right-click.
     if (chrome.tabs.onActivated) {
