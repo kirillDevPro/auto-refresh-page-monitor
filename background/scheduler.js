@@ -9,8 +9,8 @@
  * service-worker cold start (`reapplyTimersOnStartup`).
  */
 import { getGlobalAppSettings, loadGlobalSettings, isGlobalSettingsLoaded, ensureGlobalSettingsLoaded, resolveJitterPercent, sanitizeJitterPercent } from './settings.js';
-import { getTabState, updateTabStorageAndState } from './state.js';
-import { updateIcon, ensureBadgeTimer } from './iconController.js';
+import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
+import { updateIcon, ensureBadgeTimer, isTabClosed } from './iconController.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
@@ -42,17 +42,20 @@ export function isRefreshableUrl(url) {
 
 /**
  * Apply, restore or keep-in-sync the scheduled refresh for a tab given its current URL.
- * Skips manually-active (non-scheduled) tabs. For the first enabled rule whose pattern
+ * Skips manually active tabs outside startup. For the first enabled rule whose pattern
  * matches the URL it either restores or reschedules the alarm, synchronizes the rule's modes and
  * jitter strength, or activates the tab. If no enabled rule matches and the tab was scheduled, it
  * is deactivated.
  * @param {number} tabId
  * @param {string} url - the tab's current URL
+ * @param {boolean} [restoreManual] - Also restore persisted manual timers on startup.
  * @returns {Promise<void>}
  */
-export async function applyScheduledRefreshIfNeeded(tabId, url) {
+export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, restoreManual = false) => {
+    if (isTabClosed(tabId)) return;
     const currentTabSettings = await getTabState(tabId);
     if (currentTabSettings.isActive && !currentTabSettings.isScheduled) {
+        if (restoreManual) await restoreManualTimer(tabId, url, currentTabSettings);
         return;
     }
 
@@ -143,7 +146,7 @@ export async function applyScheduledRefreshIfNeeded(tabId, url) {
     if (currentTabSettings.isActive && currentTabSettings.isScheduled) {
         await deactivateScheduledTab(tabId, currentTabSettings);
     }
-}
+});
 
 /**
  * Deactivate a scheduled tab: clear its alarm and reset its state to idle. The single source of
@@ -207,75 +210,50 @@ export function urlMatchesAnyEnabledSchedule(url) {
 }
 
 /**
- * Re-arm timers across all tabs on service-worker startup. Loads global settings first.
- * When autoRestoreTimers is disabled, only re-applies scheduled refreshes (they must always
- * run); otherwise it also restores manually-active (non-scheduled) tabs — preserving an
- * existing future alarm and re-arming only when the alarm was actually lost, healing a
- * legacy-corrupted stored interval and clearing a stale isAutoRefresh flag.
- * @returns {Promise<void>}
+ * Restore a manual timer while owning its tab's update queue. Leave a
+ * surviving alarm's deadline alone, and preserve the pause countdown.
+ * @param {number} tabId
+ * @param {string} url
+ * @param {object} settings - Persisted tab state.
  */
-export async function reapplyTimersOnStartup() {
-    await loadGlobalSettings();
-    // An unavailable list is different from the user deleting the last rule.
-    if (!isGlobalSettingsLoaded()) return;
-    const currentGlobalSettings = getGlobalAppSettings();
-    
-    // Check the auto-restore-timers setting
-    // Use === false intentionally so undefined keeps the default auto-restore behavior.
-    if (currentGlobalSettings.autoRestoreTimers === false) {
-        // Still apply scheduled refreshes, since they always run independently of auto-restore.
-        const tabs = await chrome.tabs.query({});
-        for (const tab of tabs) {
-            if (tab.id && isRefreshableUrl(tab.url)) {
-                await applyScheduledRefreshIfNeeded(tab.id, tab.url);
-            }
-        }
-        return;
+async function restoreManualTimer(tabId, url, settings) {
+    const alarmName = tabAlarmName(tabId);
+    settings.interval = clampInterval(settings.interval);
+    if (!settings.isPaused && !(await chrome.alarms.get(alarmName))) {
+        await scheduleTabRefresh(alarmName, settings.interval, settings.jitterMode, {
+            jitterPercent: settings.jitterPercent
+        });
     }
-    
+    // A worker killed during reload may have missed the completion event.
+    settings.isAutoRefresh = false;
+    await updateTabStorageAndState(tabId, settings);
+    await updateIcon(tabId, settings.isPaused ? 'paused' : 'active', settings.interval);
+    if (logActivityFunc) logActivityFunc(tabId, `Auto-restored timer for ${url} (Interval: ${settings.interval}s)`);
+}
+
+/**
+ * Re-evaluate the open tabs at startup or after a rule change.
+ * @param {boolean} restoreManual - Whether to restore manual timers as well.
+ */
+async function reapplyTimers(restoreManual) {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
         if (tab.id && isRefreshableUrl(tab.url)) {
-            const persistedSettings = await getTabState(tab.id);
-            if (persistedSettings.isActive && !persistedSettings.isScheduled) {
-                const alarmName = tabAlarmName(tab.id);
-                // Heal a legacy-corrupted interval in the persisted state (it could have been
-                // stored before the clamp fix): otherwise the dedup window in handleAlarm is computed
-                // as NaN*500 and gets disabled.
-                persistedSettings.interval = clampInterval(persistedSettings.interval);
-                // Paused tabs are not rescheduled here; resume restores their alarm from
-                // remainingTimeOnPause. For active tabs we PRESERVE an already-existing future alarm
-                // (Chrome persists alarms across SW restarts) and re-arm only if it was actually
-                // lost, mirroring the scheduled path above. Unconditional re-creation on every cold
-                // start would reset the countdown to a full interval, and under frequent SW churn it
-                // would push the next fire further forward so that a >=60s tab could barely refresh
-                // at all.
-                if (!persistedSettings.isPaused && !(await chrome.alarms.get(alarmName))) {
-                    await scheduleTabRefresh(alarmName, persistedSettings.interval, persistedSettings.jitterMode, { jitterPercent: persistedSettings.jitterPercent });
-                }
-                // Reset the auto-refresh flag: if the SW was killed between reload() and 'complete',
-                // the flag could have stayed true and the next MANUAL reload would not reset the timer.
-                persistedSettings.isAutoRefresh = false;
-                await updateTabStorageAndState(tab.id, persistedSettings);
-                await updateIcon(tab.id, persistedSettings.isPaused ? 'paused' : 'active', persistedSettings.interval);
-                if (logActivityFunc) logActivityFunc(tab.id, `Auto-restored timer for ${tab.url} (Interval: ${persistedSettings.interval}s)`);
-                continue;
-            }
-            await applyScheduledRefreshIfNeeded(tab.id, tab.url);
+            await applyScheduledRefreshIfNeeded(tab.id, tab.url, restoreManual);
         }
     }
 }
 
-/**
- * Re-evaluate and apply scheduled refreshes for every open refreshable tab.
- * @returns {Promise<void>}
- */
+/** Restore scheduled timers and, unless opted out, manual timers on startup. */
+export async function reapplyTimersOnStartup() {
+    await loadGlobalSettings();
+    // An unavailable list is different from the user deleting the last rule.
+    if (!isGlobalSettingsLoaded()) return;
+    await reapplyTimers(getGlobalAppSettings().autoRestoreTimers !== false);
+}
+
+/** Apply changes to scheduled rules without resetting any manual timers. */
 export async function reapplyScheduledRefreshesToAllTabs() {
     if (!await ensureGlobalSettingsLoaded('reapplySchedules')) return;
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-         if (tab.id && isRefreshableUrl(tab.url)) {
-            await applyScheduledRefreshIfNeeded(tab.id, tab.url);
-        }
-    }
+    await reapplyTimers(false);
 }

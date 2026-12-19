@@ -6,8 +6,8 @@
  * circular imports.
  */
 import { getGlobalAppSettings, updateGlobalAppSettings, sanitizeJitterPercent } from './settings.js';
-import { getTabState, updateTabStorageAndState, getRemainingTimeForAlarm } from './state.js';
-import { updateIcon, markTabAsClosed } from './iconController.js';
+import { getTabState, updateTabStorageAndState, getRemainingTimeForAlarm, serializeTabUpdates } from './state.js';
+import { updateIcon, markTabAsClosed, isTabClosed } from './iconController.js';
 import { STORAGE_QUOTA_BYTES, tabAlarmName, MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS } from './constants.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { isTabNotFoundError } from './actionUtils.js';
@@ -126,7 +126,8 @@ export function setupMessageHandler(dependencies) {
  *   comes from opts. A positive per-item percent is retained only with jitterMode 'on'.
  * @returns {Promise<{ok: boolean, error?: string, settings?: object, remainingTimeForPopup?: number}>}
  */
-export async function startRefreshForTab(tabId, opts = {}) {
+export const startRefreshForTab = serializeTabUpdates(async (tabId, opts = {}) => {
+    if (isTabClosed(tabId)) return { ok: false, error: 'Tab is closed' };
     const interval = sanitizeInterval(opts.interval);
     if (interval === null) {
         return { ok: false, error: 'Invalid interval' };
@@ -169,7 +170,8 @@ export async function startRefreshForTab(tabId, opts = {}) {
         alarmName: alarmName
     };
     await scheduleTabRefresh(alarmName, interval, jitterMode, { jitterPercent: jitterPercent });
-    await updateTabStorageAndState(tabId, tabSettings);
+    delete tabSettings.remainingTimeOnPause;
+    const remainingTimeForPopup = await updateTabStorageAndState(tabId, tabSettings);
     await updateIcon(tabId, 'active', interval);
 
     // Log the timer start (best-effort; guard on tab.url since a loading tab may lack a readable url).
@@ -190,8 +192,8 @@ export async function startRefreshForTab(tabId, opts = {}) {
         }
     }
 
-    return { ok: true, settings: tabSettings, remainingTimeForPopup: interval };
-}
+    return { ok: true, settings: tabSettings, remainingTimeForPopup };
+});
 
 /**
  * Pause a tab's active refresh: snapshot the remaining time, clear the alarm, and set the paused icon.
@@ -200,7 +202,7 @@ export async function startRefreshForTab(tabId, opts = {}) {
  * @returns {Promise<{ok: boolean, settings?: object, remainingTimeForPopup?: number}>} ok=false when
  *   the tab is not active or is already paused.
  */
-export async function pauseRefreshForTab(tabId) {
+export const pauseRefreshForTab = serializeTabUpdates(async (tabId) => {
     const tabSettings = await getTabState(tabId);
     if (!(tabSettings.isActive && !tabSettings.isPaused)) {
         return { ok: false };
@@ -217,7 +219,7 @@ export async function pauseRefreshForTab(tabId) {
         logActivityFunc(tabId, `Timer paused (${remainingTimeForPopup}s remaining)`);
     }
     return { ok: true, settings: tabSettings, remainingTimeForPopup };
-}
+});
 
 /**
  * Resume a paused tab's refresh, re-arming the alarm for the time that remained at pause.
@@ -226,7 +228,7 @@ export async function pauseRefreshForTab(tabId) {
  * @returns {Promise<{ok: boolean, settings?: object, remainingTimeForPopup?: number}>} ok=false when
  *   the tab is not active or not paused.
  */
-export async function resumeRefreshForTab(tabId) {
+export const resumeRefreshForTab = serializeTabUpdates(async (tabId) => {
     const tabSettings = await getTabState(tabId);
     if (!(tabSettings.isActive && tabSettings.isPaused)) {
         return { ok: false };
@@ -237,14 +239,13 @@ export async function resumeRefreshForTab(tabId) {
         tabSettings.interval;
     await scheduleTabRefresh(tabAlarmName(tabId), tabSettings.interval, tabSettings.jitterMode, { initialDelaySeconds: resumeDelaySeconds, jitterPercent: tabSettings.jitterPercent });
     delete tabSettings.remainingTimeOnPause;
-    const remainingTimeForPopup = Math.max(Math.round(resumeDelaySeconds), 1);
-    await updateTabStorageAndState(tabId, tabSettings);
+    const remainingTimeForPopup = await updateTabStorageAndState(tabId, tabSettings);
     await updateIcon(tabId, 'active', tabSettings.interval);
     if (logActivityFunc) {
         logActivityFunc(tabId, `Timer resumed (Interval: ${tabSettings.interval}s)`);
     }
     return { ok: true, settings: tabSettings, remainingTimeForPopup };
-}
+});
 
 /**
  * Stop a tab's refresh and reset it to idle, preserving the per-tab sound/refresh/jitter/recover
@@ -252,7 +253,8 @@ export async function resumeRefreshForTab(tabId) {
  * @param {number} tabId - Target tab id.
  * @returns {Promise<{settings: object}>} the reset idle state.
  */
-export async function stopRefreshForTab(tabId) {
+export const stopRefreshForTab = serializeTabUpdates(async (tabId) => {
+    if (isTabClosed(tabId)) return { settings: {} };
     let tabSettings = await getTabState(tabId);
     // Clear the canonical alarm unconditionally, even if the state is only partially initialized
     // (alarmName not yet written): future fires must be suppressed on a stopped tab.
@@ -271,7 +273,7 @@ export async function stopRefreshForTab(tabId) {
         logActivityFunc(tabId, 'Timer stopped');
     }
     return { settings: tabSettings };
-}
+});
 
 /**
  * Dispatch a tab-specific message: start, pause, resume, stop,
@@ -293,9 +295,6 @@ async function handleTabMessage(request, tabId, sendResponse) {
     const safeSendResponse = (data) => {
         try { sendResponse(data); } catch (e) { /* message port closed */ }
     };
-    let tabSettings = await getTabState(tabId);
-    let remainingTimeForPopup;
-    const alarmName = tabAlarmName(tabId);
 
     switch (request.action) {
         case 'start': {
@@ -336,6 +335,22 @@ async function handleTabMessage(request, tabId, sendResponse) {
             break;
         }
 
+        default:
+            return handleTabPreference(tabId, request, safeSendResponse);
+    }
+}
+
+/**
+ * Read or edit one tab's preferences after pending start/pause/stop operations.
+ * @param {number} tabId - Target tab.
+ * @param {object} request - Preference change or state query.
+ * @param {Function} safeSendResponse - Reply channel.
+ */
+const handleTabPreference = serializeTabUpdates(async (tabId, request, safeSendResponse) => {
+    if (isTabClosed(tabId)) return safeSendResponse({ status: 'error', message: 'Tab is closed' });
+    const tabSettings = await getTabState(tabId);
+    const alarmName = tabAlarmName(tabId);
+    switch (request.action) {
         case 'updateSoundSetting':
             tabSettings.soundEnabled = request.soundEnabled;
             await updateTabStorageAndState(tabId, tabSettings);
@@ -382,7 +397,7 @@ async function handleTabMessage(request, tabId, sendResponse) {
             break;
 
         case 'getTabState':
-            remainingTimeForPopup = 0;
+            let remainingTimeForPopup = 0;
             if (tabSettings.isActive && !tabSettings.isPaused && tabSettings.alarmName) {
                 remainingTimeForPopup = await getRemainingTimeForAlarm(tabSettings.alarmName);
             } else if (tabSettings.isActive && tabSettings.isPaused) {
@@ -392,7 +407,7 @@ async function handleTabMessage(request, tabId, sendResponse) {
             break;
         default: safeSendResponse({ status: "error", message: "Unknown action" });
     }
-}
+});
 
 /**
  * Dispatch a global (non-tab) statistics message: getStatistics,

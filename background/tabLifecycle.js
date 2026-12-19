@@ -5,8 +5,8 @@
 // extension auto-refreshes from user manual reloads to decide whether to reset the
 // timer, and keeps the toolbar icon/badge in sync with each tab's state.
 import { ensureGlobalSettingsLoaded } from './settings.js';
-import { getTabState, clearTabState, getRemainingTimeForAlarm, updateTabStorageAndState } from './state.js';
-import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed } from './iconController.js';
+import { getTabState, clearTabState, getRemainingTimeForAlarm, updateTabStorageAndState, serializeTabUpdates } from './state.js';
+import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed, isTabClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName } from './constants.js';
@@ -43,6 +43,49 @@ async function handleTabRemoved(tabId) {
 }
 
 /**
+ * Apply a completed navigation to the latest tab state after the scheduler
+ * and any intervening controls finish updating it.
+ * @param {number} tabId - The tab whose page completed.
+ */
+const handleTabComplete = serializeTabUpdates(async tabId => {
+    if (isTabClosed(tabId)) return;
+    const currentSettings = await getTabState(tabId);
+
+    if (currentSettings && currentSettings.isActive && !currentSettings.isPaused) {
+        const alarmName = currentSettings.alarmName || tabAlarmName(tabId);
+        if (currentSettings.isAutoRefresh) {
+            // This was an auto-refresh from the extension - just clear the flag
+            currentSettings.isAutoRefresh = false;
+            await updateTabStorageAndState(tabId, currentSettings);
+            // The state write also updated the badge from the live alarm.
+            await updateIcon(tabId, 'active', currentSettings.interval);
+            return;
+        }
+        // A manual refresh resets the countdown to the actual jittered alarm time.
+        await scheduleTabRefresh(alarmName, currentSettings.interval, currentSettings.jitterMode, { jitterPercent: currentSettings.jitterPercent });
+        const remaining = await getRemainingTimeForAlarm(alarmName);
+        await updateIcon(tabId, 'active', currentSettings.interval);
+        updateIconBadge(tabId, currentSettings, remaining).catch(err =>
+            console.warn(`Badge update failed for tab ${tabId}:`, err.message)
+        );
+    } else if (currentSettings && currentSettings.isActive && currentSettings.isPaused) {
+        // Use saved remainingTimeOnPause — alarm is cleared when paused, so getRemainingTimeForAlarm returns 0
+        const remaining = currentSettings.remainingTimeOnPause !== undefined
+            ? currentSettings.remainingTimeOnPause
+            : (currentSettings.interval || 0);
+        await updateIcon(tabId, 'paused', currentSettings.interval);
+        updateIconBadge(tabId, currentSettings, remaining).catch(err =>
+            console.warn(`Badge update failed for tab ${tabId}:`, err.message)
+        );
+    } else if (currentSettings) {
+        await updateIcon(tabId, 'idle');
+        updateIconBadge(tabId, currentSettings, 0).catch(err =>
+            console.warn(`Badge update failed for tab ${tabId}:`, err.message)
+        );
+    }
+});
+
+/**
  * chrome.tabs.onUpdated handler. Re-applies scheduled refresh rules and syncs the
  * icon/badge across navigation events: full loads ('complete') re-apply rules and
  * reset the manual-refresh timer (auto-refreshes only clear the isAutoRefresh flag);
@@ -70,41 +113,7 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
                 await applyScheduledRefreshIfNeededFunc(tabId, tab.url);
             }
 
-            const currentSettings = await getTabState(tabId);
-
-            if (currentSettings && currentSettings.isActive && !currentSettings.isPaused) {
-                const alarmName = currentSettings.alarmName || tabAlarmName(tabId);
-                let remaining;
-                if (currentSettings.isAutoRefresh) {
-                    // This was an auto-refresh from the extension - just clear the flag
-                    currentSettings.isAutoRefresh = false;
-                    await updateTabStorageAndState(tabId, currentSettings);
-                    remaining = await getRemainingTimeForAlarm(alarmName);
-                } else {
-                    // This was a manual refresh by the user - reset the timer (jittered when active).
-                    // Read back the real (possibly jittered) alarm time so the first badge frame is accurate.
-                    await scheduleTabRefresh(alarmName, currentSettings.interval, currentSettings.jitterMode, { jitterPercent: currentSettings.jitterPercent });
-                    remaining = await getRemainingTimeForAlarm(alarmName);
-                }
-                await updateIcon(tabId, 'active', currentSettings.interval);
-                updateIconBadge(tabId, currentSettings, remaining).catch(err =>
-                    console.warn(`Badge update failed for tab ${tabId}:`, err.message)
-                );
-            } else if (currentSettings && currentSettings.isActive && currentSettings.isPaused) {
-                // Use saved remainingTimeOnPause — alarm is cleared when paused, so getRemainingTimeForAlarm returns 0
-                const remaining = currentSettings.remainingTimeOnPause !== undefined
-                    ? currentSettings.remainingTimeOnPause
-                    : (currentSettings.interval || 0);
-                await updateIcon(tabId, 'paused', currentSettings.interval);
-                updateIconBadge(tabId, currentSettings, remaining).catch(err =>
-                    console.warn(`Badge update failed for tab ${tabId}:`, err.message)
-                );
-            } else if (currentSettings) {
-                await updateIcon(tabId, 'idle');
-                updateIconBadge(tabId, currentSettings, 0).catch(err =>
-                    console.warn(`Badge update failed for tab ${tabId}:`, err.message)
-                );
-            }
+            await handleTabComplete(tabId);
         } else if (changeInfo.url) {
             // URL changed without a full reload (SPA History-API navigation, e.g. Home Assistant).
             // Re-check scheduled rules against the new URL: a scheduled tab that drifted onto a
@@ -144,7 +153,7 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
  * partially-initialized tab. Storage-removal errors are intentionally ignored.
  * @param {number} tabId The tab to clean up.
  */
-export async function cleanupRefresher(tabId) {
+export const cleanupRefresher = serializeTabUpdates(async tabId => {
     const tabSettings = await getTabState(tabId);
 
     // Clear the canonical alarm unconditionally — to cover a partially-initialized state
@@ -159,4 +168,4 @@ export async function cleanupRefresher(tabId) {
         await chrome.storage.local.remove([`tab_${tabId}`, `tab_${tabId}_remainingTime`, `tab_${tabId}_lastArmed`]);
     } catch (e) {
     }
-}
+});

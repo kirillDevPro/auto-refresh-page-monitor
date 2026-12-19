@@ -5,7 +5,30 @@
 import { tabAlarmName } from './constants.js';
 
 // In-memory cache of tab states { tabId: { settings... }}
-let activeTabRefreshers = {};
+const activeTabRefreshers = {};
+const pendingReads = new Map();
+const tabUpdates = new Map();
+
+/**
+ * Queue a read/modify/write operation behind earlier updates to the same tab.
+ * The callback owns its whole alarm + storage transition. Do not nest queued
+ * operations or hold the queue while waiting for a page reload.
+ * @param {Function} operation - Receives tabId followed by its usual arguments.
+ * @returns {Function} Same arguments and promise result, serialized per tab.
+ */
+export function serializeTabUpdates(operation) {
+    return (tabId, ...args) => {
+        const previous = tabUpdates.get(tabId) || Promise.resolve();
+        const result = previous.then(() => operation(tabId, ...args));
+        const release = () => {
+            if (tabUpdates.get(tabId) === tail) tabUpdates.delete(tabId);
+        };
+        // A failed operation still rejects for its caller. The next one can run.
+        const tail = result.then(release, release);
+        tabUpdates.set(tabId, tail);
+        return result;
+    };
+}
 
 // Dependencies that will be injected or imported later
 let updateIconBadgeFunc;
@@ -40,12 +63,10 @@ export function alarmRemainingSeconds(alarm) {
  * isn't created yet, or the paused remaining time), persist it, and trigger the badge update.
  * @param {number} tabId - The tab whose state is being updated.
  * @param {object} settings - The tab's refresh settings (isActive, isPaused, interval, remainingTimeOnPause, ...).
- * @returns {Promise<void>}
+ * @returns {Promise<number>} Remaining seconds published with this state.
  */
 export async function updateTabStorageAndState(tabId, settings) {
     const key = `tab_${tabId}`;
-    activeTabRefreshers[tabId] = settings; // Update in-memory cache
-    await chrome.storage.local.set({ [key]: settings });
 
     let remainingTime = 0;
     if (settings && settings.isActive && !settings.isPaused && settings.interval) {
@@ -55,7 +76,9 @@ export async function updateTabStorageAndState(tabId, settings) {
     } else if (settings && settings.isPaused && settings.remainingTimeOnPause !== undefined) {
         remainingTime = settings.remainingTimeOnPause;
     }
-    await chrome.storage.local.set({ [`tab_${tabId}_remainingTime`]: remainingTime });
+    // Publish the timer and its countdown together, including to storage listeners.
+    await chrome.storage.local.set({ [key]: settings, [`${key}_remainingTime`]: remainingTime });
+    activeTabRefreshers[tabId] = { ...settings };
     
     if (updateIconBadgeFunc) {
         updateIconBadgeFunc(tabId, settings, remainingTime).catch(err =>
@@ -64,6 +87,7 @@ export async function updateTabStorageAndState(tabId, settings) {
     } else {
         console.warn("updateIconBadgeFunc not initialized in state.js");
     }
+    return remainingTime;
 }
 
 /**
@@ -73,13 +97,20 @@ export async function updateTabStorageAndState(tabId, settings) {
  * @returns {Promise<object>} A deep-cloned copy of the tab's settings (never the live cache object).
  */
 export async function getTabState(tabId) {
-    if (activeTabRefreshers[tabId]) {
-        return JSON.parse(JSON.stringify(activeTabRefreshers[tabId])); // Return a copy
+    if (!activeTabRefreshers[tabId]) {
+        const key = `tab_${tabId}`;
+        if (!pendingReads.has(tabId)) {
+            const read = chrome.storage.local.get(key).then(result => {
+                // A write or cleanup may have completed while storage was reading.
+                if (pendingReads.get(tabId) === read) activeTabRefreshers[tabId] ??= result[key] || {};
+            }).finally(() => {
+                if (pendingReads.get(tabId) === read) pendingReads.delete(tabId);
+            });
+            pendingReads.set(tabId, read);
+        }
+        await pendingReads.get(tabId);
     }
-    const key = `tab_${tabId}`;
-    const result = await chrome.storage.local.get(key);
-    activeTabRefreshers[tabId] = result[key] || {}; // Cache it
-    return JSON.parse(JSON.stringify(activeTabRefreshers[tabId])); // Return a copy
+    return JSON.parse(JSON.stringify(activeTabRefreshers[tabId] || {}));
 }
 
 /**
@@ -100,5 +131,6 @@ export async function getRemainingTimeForAlarm(alarmName) {
  * @param {number} tabId - The tab to evict from the cache.
  */
 export function clearTabState(tabId) {
+    pendingReads.delete(tabId);
     delete activeTabRefreshers[tabId];
 }
