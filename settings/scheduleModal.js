@@ -43,10 +43,13 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         modal.setAttribute('aria-modal', 'true');
 
         const title = document.createElement('h3');
+        title.id = 'schedule-dialog-title';
+        modal.setAttribute('aria-labelledby', title.id);
         title.className = 'modal-title';
         title.textContent = isEdit ? t('edit_scheduled') : t('add_new_scheduled');
 
         const errorEl = document.createElement('p');
+        errorEl.setAttribute('role', 'alert');
         errorEl.className = 'modal-form-error';
         errorEl.style.display = 'none';
 
@@ -56,6 +59,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         const urlLabel = document.createElement('label');
         urlLabel.textContent = t('scheduled_url');
         const urlInput = document.createElement('input');
+        urlLabel.htmlFor = urlInput.id = 'schedule-url';
         urlInput.type = 'text';
         urlInput.value = data.url;
         urlInput.placeholder = t('scheduled_url_placeholder');
@@ -68,6 +72,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         const intervalLabel = document.createElement('label');
         intervalLabel.textContent = t('refresh_interval');
         const intervalSelect = document.createElement('select');
+        intervalLabel.htmlFor = intervalSelect.id = 'schedule-interval';
         for (const p of INTERVAL_PRESETS) {
             const opt = document.createElement('option');
             opt.value = String(p.value);
@@ -88,9 +93,10 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         customLabel.textContent = t('custom_interval');
         const timeRow = document.createElement('div');
         timeRow.className = 'time-inputs-row';
-        const hoursInput = makeNumberInput('H', 0, 24);
-        const minutesInput = makeNumberInput('M', 0, 59);
-        const secondsInput = makeNumberInput('S', 0, 59);
+        const hoursInput = makeNumberInput(t('unit_hour_short'), 0, 24);
+        const minutesInput = makeNumberInput(t('unit_min_short'), 0, 59);
+        const secondsInput = makeNumberInput(t('unit_sec_short'), 0, 59);
+        customLabel.htmlFor = hoursInput.id = 'schedule-hours';
         timeRow.appendChild(hoursInput);
         timeRow.appendChild(makeColon());
         timeRow.appendChild(minutesInput);
@@ -110,6 +116,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         const modeLabel = document.createElement('label');
         modeLabel.textContent = t('refresh_mode');
         const modeSelect = document.createElement('select');
+        modeLabel.htmlFor = modeSelect.id = 'schedule-refresh-mode';
         for (const m of REFRESH_MODES) {
             const opt = document.createElement('option');
             opt.value = m.value;
@@ -126,6 +133,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         const jitterLabel = document.createElement('label');
         jitterLabel.textContent = t('jitter_mode');
         const jitterSelect = document.createElement('select');
+        jitterLabel.htmlFor = jitterSelect.id = 'schedule-jitter-mode';
         for (const m of JITTER_MODES) {
             const opt = document.createElement('option');
             opt.value = m.value;
@@ -142,6 +150,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         const recoverLabel = document.createElement('label');
         recoverLabel.textContent = t('recover_mode');
         const recoverSelect = document.createElement('select');
+        recoverLabel.htmlFor = recoverSelect.id = 'schedule-recover-mode';
         for (const m of RECOVER_MODES) {
             const opt = document.createElement('option');
             opt.value = m.value;
@@ -244,6 +253,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         function showError(msg) {
             errorEl.textContent = msg;
             errorEl.style.display = '';
+            errorEl.scrollIntoView({ block: 'nearest' });
         }
 
         /**
@@ -303,7 +313,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
 
 /**
  * Create a numeric <input> for an H/M/S time segment.
- * @param {string} placeholder - Placeholder text (e.g. 'H', 'M', 'S').
+ * @param {string} placeholder - Localized time unit.
  * @param {number} min - Minimum allowed value (sets the input's min attribute).
  * @param {number} max - Maximum allowed value (sets the input's max attribute).
  * @returns {HTMLInputElement} The configured number input.
@@ -312,6 +322,7 @@ function makeNumberInput(placeholder, min, max) {
     const input = document.createElement('input');
     input.type = 'number';
     input.placeholder = placeholder;
+    input.setAttribute('aria-label', placeholder);
     input.min = String(min);
     input.max = String(max);
     return input;

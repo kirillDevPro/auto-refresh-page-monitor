@@ -493,6 +493,7 @@ section:last-child {
 
 .custom-time-inputs .time-inputs-row input[type="number"] {
     width: 72px;
+    min-width: 0;
     text-align: center;
     padding: 12px 8px;
 }
@@ -2327,8 +2328,19 @@ body.dark-theme #profile-management .description {
 
 /* === SCHEDULE FORM MODAL === */
 .modal-form {
-    max-width: 460px;
+    box-sizing: border-box;
+    min-width: 0;
+    width: 460px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
     text-align: left;
+}
+
+.modal-form .modal-actions {
+    flex-wrap: wrap;
 }
 
 .modal-form .modal-title {
