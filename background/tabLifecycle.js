@@ -4,7 +4,7 @@
 // and SPA History-API navigation (changeInfo.url with no 'complete'), distinguishes
 // extension auto-refreshes from user manual reloads to decide whether to reset the
 // timer, and keeps the toolbar icon/badge in sync with each tab's state.
-import { loadGlobalSettings, isGlobalSettingsLoaded } from './settings.js';
+import { ensureGlobalSettingsLoaded } from './settings.js';
 import { getTabState, clearTabState, getRemainingTimeForAlarm, updateTabStorageAndState } from './state.js';
 import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
@@ -65,7 +65,7 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
             // no need to re-read it from storage on every 'complete'. But after a COLD SW start
             // (onChanged stays silent without a write) the state is still empty — load it ONCE;
             // afterwards this is a cheap synchronous flag check, with no storage read.
-            if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+            if (!await ensureGlobalSettingsLoaded('tabComplete')) return;
             if (applyScheduledRefreshIfNeededFunc) {
                 await applyScheduledRefreshIfNeededFunc(tabId, tab.url);
             }
@@ -112,7 +112,7 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
             // tab that landed on a matching page is activated — neither fires a 'complete' event.
             // Manual refreshes are unaffected: applyScheduledRefreshIfNeeded early-returns for
             // active non-scheduled tabs.
-            if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+            if (!await ensureGlobalSettingsLoaded('tabNavigation')) return;
             if (applyScheduledRefreshIfNeededFunc) {
                 await applyScheduledRefreshIfNeededFunc(tabId, tab.url);
             }

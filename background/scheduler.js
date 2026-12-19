@@ -8,7 +8,7 @@
  * reloading a page the tab has drifted to. Also re-arms surviving/lost alarms on a
  * service-worker cold start (`reapplyTimersOnStartup`).
  */
-import { getGlobalAppSettings, loadGlobalSettings, resolveJitterPercent, sanitizeJitterPercent } from './settings.js';
+import { getGlobalAppSettings, loadGlobalSettings, isGlobalSettingsLoaded, ensureGlobalSettingsLoaded, resolveJitterPercent, sanitizeJitterPercent } from './settings.js';
 import { getTabState, updateTabStorageAndState } from './state.js';
 import { updateIcon, ensureBadgeTimer } from './iconController.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
@@ -216,6 +216,8 @@ export function urlMatchesAnyEnabledSchedule(url) {
  */
 export async function reapplyTimersOnStartup() {
     await loadGlobalSettings();
+    // An unavailable list is different from the user deleting the last rule.
+    if (!isGlobalSettingsLoaded()) return;
     const currentGlobalSettings = getGlobalAppSettings();
     
     // Check the auto-restore-timers setting
@@ -269,6 +271,7 @@ export async function reapplyTimersOnStartup() {
  * @returns {Promise<void>}
  */
 export async function reapplyScheduledRefreshesToAllTabs() {
+    if (!await ensureGlobalSettingsLoaded('reapplySchedules')) return;
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
          if (tab.id && isRefreshableUrl(tab.url)) {

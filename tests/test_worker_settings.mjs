@@ -1,0 +1,139 @@
+/** Reproduce worker cold-start races and storage failures with the real settings module. */
+import assert from 'node:assert/strict';
+import { local, sync, tabs, alarms, reloads, fire } from './fixtures/worker.mjs';
+import {
+    loadGlobalSettings, isGlobalSettingsLoaded, getGlobalAppSettings,
+    setupGlobalSettingsListener, ensureGlobalSettingsLoaded
+} from '../background/settings.js';
+import { reapplyTimersOnStartup, deactivateScheduledTab, urlMatchesAnyEnabledSchedule } from '../background/scheduler.js';
+import { initializeAlarmHandler, checkAndRearmOrphanedAlarms } from '../background/alarmHandler.js';
+import { getTabState, initializeStateManagement } from '../background/state.js';
+import { tabAlarmName } from '../background/constants.js';
+
+initializeStateManagement({ updateIconBadge: async () => {} });
+initializeAlarmHandler({ deactivateScheduledTab, urlMatchesAnyEnabledSchedule });
+setupGlobalSettingsListener();
+const getSync = chrome.storage.sync.get;
+const getLocal = chrome.storage.local.get;
+let reads = 0;
+let fail = true;
+let beforeLocalRead;
+const reportError = console.error;
+console.error = (message, error, ...rest) => {
+    if (error?.message !== 'offline storage') reportError(message, error, ...rest);
+};
+chrome.storage.sync.get = key => {
+    reads++;
+    return getSync(key);
+};
+chrome.storage.local.get = async key => {
+    if (fail && key === 'globalLists') throw new Error('offline storage');
+    const snapshot = await getLocal(key);
+    await beforeLocalRead?.();
+    return snapshot;
+};
+let passed = 0;
+let failed = 0;
+
+/** Run each stage even when a prior assertion failed. */
+async function check(label, run) {
+    try {
+        await run();
+        console.log('PASS', label);
+        passed++;
+    } catch (error) {
+        console.error('FAIL', label, error.message);
+        failed++;
+    }
+}
+
+await check('a cold read failure is retryable', async () => {
+    assert.equal(await ensureGlobalSettingsLoaded('cold'), false);
+    assert.equal(isGlobalSettingsLoaded(), false);
+});
+
+await check('an unavailable rule list is not an explicit deletion on cold startup', async () => {
+    tabs.set(1, { id: 1, url: 'https://sched.example/' });
+    local.tab_1 = {
+        isActive: true, isPaused: true, isScheduled: true,
+        interval: 120, remainingTimeOnPause: 47, alarmName: tabAlarmName(1)
+    };
+    const paused = structuredClone(local.tab_1);
+    await reapplyTimersOnStartup();
+    assert.deepEqual(await getTabState(1), paused);
+    assert.equal(alarms.size, 0);
+});
+
+await check('a cold alarm keeps the schedule alive without bypassing unavailable URL filters', async () => {
+    tabs.set(2, { id: 2, url: 'https://private.example/' });
+    const name = tabAlarmName(2);
+    local.tab_2 = {
+        isActive: true, isPaused: false, isScheduled: true,
+        interval: 45, alarmName: name, jitterMode: 'off'
+    };
+    await chrome.alarms.create(name, { delayInMinutes: 0.75 });
+    try {
+        await fire(2);
+        assert.ok((await getTabState(2)).isScheduled);
+        assert.ok(alarms.has(name));
+        alarms.delete(name);
+        local.tab_2_lastArmed = Date.now() - 150000;
+        await checkAndRearmOrphanedAlarms();
+        assert.ok((await getTabState(2)).isScheduled);
+        assert.equal(reloads.length, 0);
+    } finally {
+        tabs.delete(2);
+        alarms.delete(name);
+    }
+});
+
+fail = false;
+local.globalLists.scheduledRefreshes = [{ url: 'sched.example', interval: 120, enabled: true }];
+local.globalLists.blacklist = ['private[.]example'];
+sync.globalSettings.theme = 'light';
+await check('concurrent cold-start callers share one storage read', async () => {
+    reads = 0;
+    await Promise.all([loadGlobalSettings(), reapplyTimersOnStartup(), ensureGlobalSettingsLoaded('alarm')]);
+    assert.equal(reads, 1);
+    assert.deepEqual(getGlobalAppSettings().blacklist, ['private[.]example']);
+});
+
+await check('a later read error preserves working lists and preferences', async () => {
+    fail = true;
+    await reapplyTimersOnStartup();
+    fail = false;
+    assert.equal(await ensureGlobalSettingsLoaded('retry'), true);
+    assert.deepEqual(getGlobalAppSettings().blacklist, ['private[.]example']);
+    assert.equal(getGlobalAppSettings().theme, 'light');
+    assert.ok((await getTabState(1)).isPaused);
+    assert.equal(alarms.size, 0);
+});
+
+await check('storage events arriving while the read is pending win over older snapshots', async () => {
+    beforeLocalRead = async () => {
+        await chrome.storage.onChanged.fire({ globalLists: { newValue: { whitelist: ['allowed'] } } }, 'local');
+        await chrome.storage.onChanged.fire({ globalSettings: { newValue: { theme: 'dark' } } }, 'sync');
+    };
+    await loadGlobalSettings();
+    beforeLocalRead = null;
+    assert.equal(getGlobalAppSettings().theme, 'dark');
+    assert.deepEqual(getGlobalAppSettings().whitelist, ['allowed']);
+    assert.deepEqual(getGlobalAppSettings().blacklist, ['private[.]example']);
+});
+
+await check('legacy lists migrate once without dropping prefs or changing upgrade defaults', async () => {
+    delete local.globalLists;
+    sync.globalSettings = { whitelist: ['legacy'], defaultSoundEnabled: true };
+    await Promise.all([loadGlobalSettings(), loadGlobalSettings()]);
+    assert.deepEqual(local.globalLists, { whitelist: ['legacy'] });
+    assert.deepEqual(sync.globalSettings, { defaultSoundEnabled: true });
+    const settings = getGlobalAppSettings();
+    assert.equal(settings.intervalJitterEnabled, false);
+    assert.equal(settings.theme, 'dark');
+    assert.equal(settings.autoRecoverEnabled, false);
+    assert.equal(settings.pauseWhileActiveEnabled, true);
+});
+
+console.error = reportError;
+console.log(`Worker settings: ${passed} passed, ${failed} failed`);
+if (failed) process.exitCode = 1;

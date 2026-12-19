@@ -6,7 +6,7 @@
  * routed to navigationRecovery, whose recovery reload wrapper acquires the shared inFlightTabs lock.
  * The keepalive alarm also runs missed-alarm, orphaned-alarm, stuck-load, and reconnect sweeps.
  */
-import { getGlobalAppSettings, resolveBypassCache, isGlobalSettingsLoaded, loadGlobalSettings } from './settings.js';
+import { getGlobalAppSettings, resolveBypassCache, isGlobalSettingsLoaded, ensureGlobalSettingsLoaded } from './settings.js';
 import { getTabState, updateTabStorageAndState } from './state.js';
 import { updateIcon, markTabAsClosed, isTabClosed, ensureBadgeTimer } from './iconController.js';
 import { scheduleTabRefresh } from './alarmUtils.js';
@@ -197,7 +197,7 @@ async function handleAlarm(alarm, opts = {}) {
     // without a write), yet whitelist/blacklist and resolveBypassCache are read right here, on the fire.
     // Load settings once - like tabLifecycle.js - otherwise the first fire after wake-up judges by
     // seed defaults (could bypass whitelist/blacklist and pick the wrong cache mode).
-    if (!isGlobalSettingsLoaded()) await loadGlobalSettings();
+    await ensureGlobalSettingsLoaded('refreshAlarm');
 
     // Early exit if tab is known to be closed; avoid unnecessary API calls.
     if (isTabClosed(tabId)) {
@@ -236,6 +236,12 @@ async function handleAlarm(alarm, opts = {}) {
         // Proceed if tab exists
         let tabSettings = await getTabState(tabId);
         if (tabSettings && tabSettings.isActive && !tabSettings.isPaused) {
+            // A cold worker has no safe URL decision until the first read
+            // succeeds. Keep the timer alive for a later retry.
+            if (!isGlobalSettingsLoaded()) {
+                await rescheduleAfterFire(tabId, tabSettings);
+                return;
+            }
             const url = tab.url;
 
             // SPA guard: a scheduled (URL-pattern) refresh must fire only while the tab still matches
@@ -504,6 +510,7 @@ export async function checkAndRearmOrphanedAlarms() {
     orphanCheckInProgress = true;
 
     try {
+        if (!await ensureGlobalSettingsLoaded('orphanSweep')) return;
         const tabs = await chrome.tabs.query({});
         const now = Date.now();
 

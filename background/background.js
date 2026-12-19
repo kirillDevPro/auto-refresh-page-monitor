@@ -6,10 +6,7 @@
  * and starts the initial bootstrap with a delayed retry on failure.
  */
 
-import {
-    loadGlobalSettings,
-    setupGlobalSettingsListener
-} from './settings.js';
+import { isGlobalSettingsLoaded, setupGlobalSettingsListener } from './settings.js';
 
 import {
     initializeLifecycle,
@@ -53,11 +50,12 @@ import { BULK_ACTIONS, handleBulkMessage } from './bulkActions.js';
 async function mainInitialize() {
     console.log('Running main initialization');
 
-    // Load settings before reapplying timers so all decisions use stored settings, not defaults.
-    await loadGlobalSettings();
-
-    // Reapply timers on startup, including scheduled rules and restorable manual timers.
+    // The scheduler loads settings before restoring any timers.
     await reapplyTimersOnStartup();
+    if (!isGlobalSettingsLoaded()) {
+        // Use the bootstrap retry instead of declaring a skipped restore complete.
+        throw new Error('Global settings unavailable during timer restore');
+    }
 
     console.log('Main initialization completed');
 }

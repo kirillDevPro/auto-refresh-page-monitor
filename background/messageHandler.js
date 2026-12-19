@@ -59,7 +59,6 @@ export function setupMessageHandler(dependencies) {
 
         if (request.action === 'globalSettingsUpdated') {
             updateGlobalAppSettings(request.newSettings);
-            console.log("MessageHandler: Global settings update received and applied.", getGlobalAppSettings());
             if (reapplyScheduledRefreshesToAllTabsFunc) {
                 reapplyScheduledRefreshesToAllTabsFunc().catch(err =>
                     console.error('Failed to reapply scheduled refreshes:', err)

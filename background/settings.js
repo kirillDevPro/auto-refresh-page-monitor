@@ -65,6 +65,8 @@ let settingsSnapshot;
 // true after the first successful load. Consumers (tabLifecycle) need it to tell whether
 // the in-memory state has warmed up after a SW cold start (onChanged stays silent without a write).
 let settingsLoaded = false;
+let pendingLoad;
+let changesDuringLoad;
 /**
  * Report whether global settings have been loaded into memory at least once.
  * Consumers gate on this after a SW cold start, since storage.onChanged does not
@@ -76,19 +78,37 @@ export function isGlobalSettingsLoaded() {
 }
 
 /**
+ * Share a single load across startup, navigation events and control messages.
+ * Track newer changes until both storage areas have returned their snapshots.
+ * @returns {Promise<object>} The current settings after the read.
+ */
+export function loadGlobalSettings() {
+    if (!pendingLoad) {
+        changesDuringLoad = {};
+        pendingLoad = readGlobalSettings().finally(() => {
+            pendingLoad = null;
+            changesDuringLoad = null;
+        });
+    }
+    return pendingLoad;
+}
+
+/**
  * Load global settings from storage and merge them into the in-memory object.
  * Reads sync prefs (globalSettings) and local rule lists (globalLists), runs the one-time
  * legacy-lists migration out of sync into local, applies fresh-install-vs-upgrade defaults
  * for intervalJitterEnabled, theme, and autoRecoverEnabled, seeds defaults into both stores on
  * first run, and sets settingsLoaded. Smart pause (pauseWhileActiveEnabled) deliberately has no
- * upgrade guard - it defaults ON for everyone. On degraded reads it falls back to defaults but
- * forces pauseWhileActiveEnabled off so refreshes are not silently skipped.
+ * upgrade guard - it defaults ON for everyone. A failed read retains the last
+ * good settings. Cold callers check the loaded flag before applying rules.
  * @returns {Promise<object>} the merged in-memory globalAppSettings
  */
-export async function loadGlobalSettings() {
+async function readGlobalSettings() {
     try {
-        const syncData = await chrome.storage.sync.get('globalSettings');
-        let localData = await chrome.storage.local.get('globalLists');
+        const [syncData, localData] = await Promise.all([
+            chrome.storage.sync.get('globalSettings'),
+            chrome.storage.local.get('globalLists')
+        ]);
         const syncPart = syncData.globalSettings || {};
 
         // Migration: previously EVERYTHING (including the large lists) lived in sync.globalSettings
@@ -98,27 +118,27 @@ export async function loadGlobalSettings() {
             const legacyLists = pickKeys(syncPart, LOCAL_KEYS);
             if (Object.keys(legacyLists).length > 0) {
                 await chrome.storage.local.set({ globalLists: legacyLists });
-                localData = { globalLists: legacyLists };
+                localData.globalLists = legacyLists;
                 await chrome.storage.sync.set({ globalSettings: pickKeys(syncPart, SYNC_KEYS) });
                 console.log("Migrated rule lists from sync to local storage");
             }
         }
 
-        const listsPart = localData.globalLists || {};
-        globalAppSettings = { ...makeDefaultGlobalSettings(), ...pickKeys(syncPart, SYNC_KEYS), ...listsPart };
+        const listsPart = pickKeys(localData.globalLists || {}, LOCAL_KEYS);
+        const next = { ...makeDefaultGlobalSettings(), ...pickKeys(syncPart, SYNC_KEYS), ...listsPart };
 
         // Jitter defaults ON only for FRESH installs. Existing users (settings saved before this
         // feature, so no intervalJitterEnabled key) keep their prior no-jitter behavior - don't
         // silently flip their refresh timing on update.
         if (syncData.globalSettings && !('intervalJitterEnabled' in syncPart)) {
-            globalAppSettings.intervalJitterEnabled = false;
+            next.intervalJitterEnabled = false;
         }
 
         // Theme 'auto' (follow the OS) is the default for FRESH installs only. Existing users whose
         // settings were saved before the 'auto' option existed (no theme key) stay on 'dark', so an
         // update never changes their look. Same migration shape as jitter.
         if (syncData.globalSettings && !('theme' in syncPart)) {
-            globalAppSettings.theme = 'dark';
+            next.theme = 'dark';
         }
 
         // Auto-recovery stays OFF for existing users (settings saved before this feature, so no
@@ -126,7 +146,7 @@ export async function loadGlobalSettings() {
         // failed load, and never trigger the runtime webNavigation permission prompt unasked. Same
         // migration shape as jitter/theme. Fresh installs already get false from makeDefaultGlobalSettings.
         if (syncData.globalSettings && !('autoRecoverEnabled' in syncPart)) {
-            globalAppSettings.autoRecoverEnabled = false;
+            next.autoRecoverEnabled = false;
         }
 
         // Smart pause defaults ON for EVERYONE - fresh installs AND existing users (product decision).
@@ -134,21 +154,20 @@ export async function loadGlobalSettings() {
         // existing user with no pauseWhileActiveEnabled key inherits the `true` from the defaults merge.
 
         // First run (nothing stored yet) - seed defaults into both stores.
-        if (!syncData.globalSettings && !localData.globalLists) {
-            await chrome.storage.sync.set({ globalSettings: pickKeys(globalAppSettings, SYNC_KEYS) });
-            await chrome.storage.local.set({ globalLists: pickKeys(globalAppSettings, LOCAL_KEYS) });
+        if (!syncData.globalSettings && !localData.globalLists && !Object.keys(changesDuringLoad).length) {
+            await Promise.all([
+                chrome.storage.sync.set({ globalSettings: pickKeys(next, SYNC_KEYS) }),
+                chrome.storage.local.set({ globalLists: pickKeys(next, LOCAL_KEYS) })
+            ]);
         }
+        globalAppSettings = { ...next, ...changesDuringLoad };
         settingsLoaded = true;
         console.log("Global settings loaded");
     } catch (error) {
         console.error("Error loading global settings:", error);
-        // Fallback to defaults on a degraded read. Although smart pause now defaults ON for everyone,
-        // force it OFF on a FAILED load: when settings are unreadable the fail-safe for the refresh core
-        // is to KEEP refreshing rather than silently skip cycles while the user is active (a skip writes
-        // no activity-log entry, so it would look like the extension stopped working). settingsLoaded
-        // stays false, so a later successful load restores the real ON value.
-        globalAppSettings = makeDefaultGlobalSettings();
-        globalAppSettings.pauseWhileActiveEnabled = false;
+        if (!settingsLoaded) {
+            globalAppSettings = { ...globalAppSettings, pauseWhileActiveEnabled: false, ...changesDuringLoad };
+        }
     }
     return globalAppSettings;
 }
@@ -257,7 +276,9 @@ export function resolveRecoverMode(itemMode) {
  */
 export function updateGlobalAppSettings(newSettings) {
     if (newSettings) {
-        globalAppSettings = { ...globalAppSettings, ...newSettings };
+        const changes = { ...pickKeys(newSettings, SYNC_KEYS), ...pickKeys(newSettings, LOCAL_KEYS) };
+        if (changesDuringLoad) Object.assign(changesDuringLoad, changes);
+        globalAppSettings = { ...globalAppSettings, ...changes };
     }
 }
 
@@ -276,11 +297,11 @@ export function setupGlobalSettingsListener(onSettingsChangedCallback) {
         // Merge incrementally, without clobbering the "other half" of the state.
         let changed = false;
         if (namespace === 'sync' && changes.globalSettings) {
-            globalAppSettings = { ...globalAppSettings, ...pickKeys(changes.globalSettings.newValue || {}, SYNC_KEYS) };
+            updateGlobalAppSettings(pickKeys(changes.globalSettings.newValue || {}, SYNC_KEYS));
             changed = true;
         }
         if (namespace === 'local' && changes.globalLists) {
-            globalAppSettings = { ...globalAppSettings, ...pickKeys(changes.globalLists.newValue || {}, LOCAL_KEYS) };
+            updateGlobalAppSettings(pickKeys(changes.globalLists.newValue || {}, LOCAL_KEYS));
             changed = true;
         }
         if (changed) {
