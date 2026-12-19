@@ -433,8 +433,9 @@ await check(33, 'a successful page cannot retain a late committed-load marker', 
     assert.equal(local.tab_33_loadStartedAt, undefined);
 });
 
-for (const revoke of [true, false]) {
-    await check(revoke ? 34 : 35, 'disable recovery during URL check, revoke=' + revoke, async (id, key) => {
+for (const [testId, mode] of [[34, 'revoke'], [35, 'off'], [37, 'default']]) {
+    const revoke = mode === 'revoke';
+    await check(testId, 'disable recovery during URL check via ' + mode, async (id, key) => {
         const navigation = chrome.webNavigation;
         let change;
         chrome.tabs.get = async tabId => {
@@ -444,7 +445,7 @@ for (const revoke of [true, false]) {
                     await chrome.permissions.onRemoved.fire({ permissions: ['webNavigation'] });
                 } else {
                     change = new Promise(resolve => chrome.runtime.onMessage.fire(
-                        { tabId, action: 'updateRecoverMode', recoverMode: 'off' }, {}, resolve));
+                        { tabId, action: 'updateRecoverMode', recoverMode: mode }, {}, resolve));
                 }
             }
             return getTab(tabId);
@@ -472,6 +473,29 @@ await check(36, 'an earlier periodic fire cannot preempt a restart with the same
     assert.equal(reloads.some(r => r.id === id), false);
     await fire(id);
     assert.equal(reloads.filter(r => r.id === id).length, 1, 'real periodic delivery still runs');
+});
+
+await check(38, 'a newer navigation supersedes a stale stuck-load snapshot', async (id, key) => {
+    const navigation = { tabId: id, frameId: 0, url };
+    await chrome.webNavigation.onCompleted.fire(navigation);
+    const old = Date.now() - 600000;
+    local.tab_38_loadStartedAt = old;
+    const get = chrome.storage.local.get;
+    chrome.storage.local.get = async name => {
+        const snapshot = await get(name);
+        if (name === 'tab_38_loadStartedAt') {
+            chrome.storage.local.get = get;
+            await chrome.webNavigation.onCommitted.fire(navigation);
+        }
+        return snapshot;
+    };
+    try {
+        await checkStuckLoads();
+        assert.equal(local[key], undefined);
+        assert.ok(local.tab_38_loadStartedAt > old);
+    } finally {
+        chrome.storage.local.get = get;
+    }
 });
 
 console.log(`Reload races: ${passed} passed, ${failed} failed`);

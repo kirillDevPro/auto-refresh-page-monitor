@@ -202,12 +202,20 @@ async function resetRecovery(tabId) {
  * @param {number} tabId
  * @param {string} url - the URL whose load failed (for the activity log)
  * @param {string} reason - the net::ERR_* code or 'stuck-load'
+ * @param {number} [observedStart] - Load marker observed by the stuck-load sweep.
  * @returns {Promise<void>}
  */
-const registerFailure = trackRecovery(serializeTabUpdates(async (tabId, isCurrent, url, reason) => {
+const registerFailure = trackRecovery(serializeTabUpdates(async (tabId, isCurrent, url, reason, observedStart) => {
     if (!isCurrent() || !await ensureGlobalSettingsLoaded('navigationError')) return;
     const settings = await getTabState(tabId);
     if (!settings.isActive || settings.isPaused || !resolveRecoverMode(settings.recoverMode)) return;
+    if (observedStart !== undefined) {
+        // A new navigation may have replaced the marker since the sweep
+        // took its snapshot. Compare inside the same queue as recordLoadStart.
+        const key = loadStartedKey(tabId);
+        const live = await chrome.storage.local.get(key);
+        if (live[key] !== observedStart || !isCurrent()) return;
+    }
     if (!isAllowedByUrlRules(url)) {
         await resetRecovery(tabId);
         return;
@@ -511,7 +519,7 @@ export async function checkStuckLoads() {
             if (logActivityFunc) {
                 logActivityFunc(tab.id, `Auto-recovery: load appears stuck (>${STUCK_LOAD_TIMEOUT_SECONDS}s): ${tab.url}`);
             }
-            await registerFailure(tab.id, tab.url, 'stuck-load');
+            await registerFailure(tab.id, tab.url, 'stuck-load', startedAt);
         }
     } catch (e) {
         console.error('checkStuckLoads error:', e);

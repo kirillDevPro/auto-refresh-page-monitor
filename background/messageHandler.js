@@ -5,7 +5,10 @@
  * actions, or per-tab refresh controls. Dependencies are injected by setupMessageHandler to avoid
  * circular imports.
  */
-import { getGlobalAppSettings, updateGlobalAppSettings, sanitizeJitterPercent, ensureGlobalSettingsLoaded } from './settings.js';
+import {
+    getGlobalAppSettings, updateGlobalAppSettings, sanitizeJitterPercent,
+    ensureGlobalSettingsLoaded, isGlobalSettingsLoaded, resolveRecoverMode
+} from './settings.js';
 import { getTabState, updateTabStorageAndState, getRemainingTimeForAlarm, serializeTabUpdates } from './state.js';
 import { updateIcon, markTabAsClosed, isTabClosed } from './iconController.js';
 import { STORAGE_QUOTA_BYTES, tabAlarmName, MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS } from './constants.js';
@@ -115,7 +118,8 @@ export function setupMessageHandler(dependencies) {
             // Interrupt before waiting for a bulk operation in another window.
             cancelPendingReload(tabId);
         }
-        if (request.action === 'updateRecoverMode' && request.recoverMode === 'off') {
+        if (request.action === 'updateRecoverMode' && (request.recoverMode === 'off' ||
+            (isGlobalSettingsLoaded() && !resolveRecoverMode(request.recoverMode)))) {
             cancelTabRecovery(tabId);
         }
         runControl(() => handleTabMessage(request, tabId, sendResponse)).catch((error) => {
