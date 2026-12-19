@@ -114,12 +114,16 @@ async function readGlobalSettings() {
         // Migration: previously EVERYTHING (including the large lists) lived in sync.globalSettings
         // and ran into the 8KB-per-item limit. If the lists are not in local yet, move them from
         // the legacy sync object into local.globalLists and strip them from sync (freeing quota).
-        if (!localData.globalLists) {
+        if (!localData.globalLists && !LOCAL_KEYS.some(key => key in changesDuringLoad)) {
             const legacyLists = pickKeys(syncPart, LOCAL_KEYS);
             if (Object.keys(legacyLists).length > 0) {
                 await chrome.storage.local.set({ globalLists: legacyLists });
                 localData.globalLists = legacyLists;
-                await chrome.storage.sync.set({ globalSettings: pickKeys(syncPart, SYNC_KEYS) });
+                // A concurrent save already replaced the legacy sync item.
+                // Never overwrite that newer item with the pre-migration copy.
+                if (!SYNC_KEYS.some(key => key in changesDuringLoad)) {
+                    await chrome.storage.sync.set({ globalSettings: pickKeys(syncPart, SYNC_KEYS) });
+                }
                 console.log("Migrated rule lists from sync to local storage");
             }
         }

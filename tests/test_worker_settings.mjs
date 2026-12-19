@@ -134,6 +134,55 @@ await check('legacy lists migrate once without dropping prefs or changing upgrad
     assert.equal(settings.pauseWhileActiveEnabled, true);
 });
 
+await check('a stale migration cannot overwrite either half of a concurrent save', async () => {
+    delete local.globalLists;
+    sync.globalSettings = { whitelist: ['legacy'], theme: 'dark' };
+    const newLists = { scheduledRefreshes: [{ enabled: true, url: 'current.example', interval: 60 }] };
+    beforeLocalRead = async () => {
+        local.globalLists = newLists;
+        sync.globalSettings = { theme: 'light' };
+        await chrome.storage.onChanged.fire({ globalLists: { newValue: newLists } }, 'local');
+        await chrome.storage.onChanged.fire({ globalSettings: { newValue: sync.globalSettings } }, 'sync');
+    };
+    await loadGlobalSettings();
+    beforeLocalRead = null;
+    await loadGlobalSettings();
+    assert.deepEqual(local.globalLists, newLists);
+    assert.deepEqual(getGlobalAppSettings().scheduledRefreshes, newLists.scheduledRefreshes);
+    assert.equal(getGlobalAppSettings().theme, 'light');
+});
+
+await check('a preference save during migration survives the final sync cleanup', async () => {
+    delete local.globalLists;
+    sync.globalSettings = { whitelist: ['legacy'], theme: 'dark' };
+    const set = chrome.storage.local.set;
+    chrome.storage.local.set = async data => {
+        await set(data);
+        sync.globalSettings = { theme: 'light' };
+        await chrome.storage.onChanged.fire({ globalSettings: { newValue: sync.globalSettings } }, 'sync');
+    };
+    try {
+        await loadGlobalSettings();
+        await loadGlobalSettings();
+        assert.deepEqual(local.globalLists, { whitelist: ['legacy'] });
+        assert.equal(sync.globalSettings.theme, 'light');
+        assert.equal(getGlobalAppSettings().theme, 'light');
+    } finally {
+        chrome.storage.local.set = set;
+    }
+});
+
+await check('an options load can display legacy rules without racing the worker migration', async () => {
+    const options = await import('../settings/settings.global.js');
+    globalThis.document = { body: { classList: { toggle() {} } } };
+    delete local.globalLists;
+    sync.globalSettings = { blacklist: ['protected'], theme: 'dark' };
+    await options.loadGlobalSettings();
+    assert.deepEqual(options.getGlobalSettings().blacklist, ['protected']);
+    assert.equal(local.globalLists, undefined);
+    assert.deepEqual(sync.globalSettings.blacklist, ['protected']);
+});
+
 console.error = reportError;
 console.log(`Worker settings: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

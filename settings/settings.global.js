@@ -110,7 +110,7 @@ function populateLanguageSelect(languageSelect) {
 /**
  * Load globalSettings from hybrid storage and apply it to the General-tab UI.
  * Merges sync.globalSettings (small prefs) with local.globalLists (rule lists),
- * running a one-time migration that moves legacy lists out of sync into local.
+ * displaying legacy lists while the worker migrates them to local storage.
  * Applies existing-user migrations so jitter and smart pause default on only for fresh
  * installs, theme 'auto' applies only to fresh installs, and auto-recovery stays off unless
  * explicitly enabled. Then
@@ -148,19 +148,12 @@ export async function loadGlobalSettings(
 ) {
     // Hybrid storage: small prefs in sync.globalSettings (cross-device), large
     // rule lists in local.globalLists (sync is limited to 8KB per item). Merge both parts.
-    // On the first run after an update, move legacy lists out of sync into local.
+    // Let the worker own migration. Reading the legacy lists here avoids a
+    // second writer racing an options save or a concurrent worker bootstrap.
     const syncData = await chrome.storage.sync.get('globalSettings');
-    let localData = await chrome.storage.local.get('globalLists');
+    const localData = await chrome.storage.local.get('globalLists');
     const syncPart = syncData.globalSettings || {};
-    if (!localData.globalLists) {
-        const legacyLists = pickKeys(syncPart, LOCAL_KEYS);
-        if (Object.keys(legacyLists).length > 0) {
-            await chrome.storage.local.set({ globalLists: legacyLists });
-            localData = { globalLists: legacyLists };
-            await chrome.storage.sync.set({ globalSettings: pickKeys(syncPart, SYNC_KEYS) });
-        }
-    }
-    const listsPart = localData.globalLists || {};
+    const listsPart = localData.globalLists || pickKeys(syncPart, LOCAL_KEYS);
     globalSettings = {
         ...globalSettings,                    // Default structure
         ...pickKeys(syncPart, SYNC_KEYS),     // Synced prefs
