@@ -462,6 +462,38 @@ async function handleErrorOccurred(details) {
     }
 }
 
+/** Reissue a lost retry, or schedule a new attempt for a confirmed stuck load. */
+async function checkTabLoad(tab, now, timeoutMs) {
+    if (!tab || !Number.isInteger(tab.id) || tab.id <= 0) return;
+    if (!isRefreshableUrl(tab.url)) return;
+    const settings = await getTabState(tab.id);
+    if (!settings || !settings.isActive || settings.isPaused) return;
+    if (!resolveRecoverMode(settings.recoverMode)) return;
+
+    const record = await getRecoveryRecord(tab.id);
+    if ((record.count || 0) > 0) {
+        // Recovery already underway. Re-issue a recovery reload whose one-shot alarm was lost to
+        // a worker restart (nextAt passed, no alarm); otherwise leave it to the webNavigation
+        // events and do not start a fresh stuck attempt on this tab.
+        if (record.nextAt && record.nextAt <= now &&
+            !(await chrome.alarms.get(recoverAlarmName(tab.id)))) {
+            if (logActivityFunc) {
+                logActivityFunc(tab.id, `Auto-recovery: re-issuing a recovery reload lost to a worker restart: ${tab.url}`);
+            }
+            await doRecoveryReload(tab.id);
+        }
+        return;
+    }
+
+    const startedAt = await readLoadStart(tab.id);
+    if (!startedAt || (now - startedAt) < timeoutMs) return;
+
+    if (logActivityFunc) {
+        logActivityFunc(tab.id, `Auto-recovery: load appears stuck (>${STUCK_LOAD_TIMEOUT_SECONDS}s): ${tab.url}`);
+    }
+    await registerFailure(tab.id, tab.url, 'stuck-load', startedAt);
+}
+
 /**
  * Keepalive-tick sweep (routed from alarmHandler), doing two jobs for monitored, recovery-enabled,
  * active/unpaused tabs:
@@ -487,39 +519,11 @@ export async function checkStuckLoads() {
         const now = Date.now();
         const timeoutMs = STUCK_LOAD_TIMEOUT_SECONDS * 1000;
         for (const tab of tabs) {
-            if (!tab || !Number.isInteger(tab.id) || tab.id <= 0) continue;
-            if (!isRefreshableUrl(tab.url)) continue;
-            const settings = await getTabState(tab.id);
-            if (!settings || !settings.isActive || settings.isPaused) continue;
-            if (!resolveRecoverMode(settings.recoverMode)) continue;
-
-            const record = await getRecoveryRecord(tab.id);
-            if ((record.count || 0) > 0) {
-                // Recovery already underway. Re-issue a recovery reload whose one-shot alarm was lost to
-                // a worker restart (nextAt passed, no alarm); otherwise leave it to the webNavigation
-                // events and do not start a fresh stuck attempt on this tab.
-                if (record.nextAt && record.nextAt <= now &&
-                    !(await chrome.alarms.get(recoverAlarmName(tab.id)))) {
-                    if (logActivityFunc) {
-                        logActivityFunc(tab.id, `Auto-recovery: re-issuing a recovery reload lost to a worker restart: ${tab.url}`);
-                    }
-                    await doRecoveryReload(tab.id);
-                }
-                continue;
-            }
-
-            let startedAt = 0;
             try {
-                startedAt = await readLoadStart(tab.id);
-            } catch (e) {
-                continue;
+                await checkTabLoad(tab, now, timeoutMs);
+            } catch (error) {
+                console.warn(`Load check failed for tab ${tab?.id}:`, error.message);
             }
-            if (!startedAt || (now - startedAt) < timeoutMs) continue;
-
-            if (logActivityFunc) {
-                logActivityFunc(tab.id, `Auto-recovery: load appears stuck (>${STUCK_LOAD_TIMEOUT_SECONDS}s): ${tab.url}`);
-            }
-            await registerFailure(tab.id, tab.url, 'stuck-load', startedAt);
         }
     } catch (e) {
         console.error('checkStuckLoads error:', e);
