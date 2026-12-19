@@ -100,6 +100,18 @@ await check('a pending first read cannot send a preset with uninitialized option
     assert.ok(presets.every(button => !button.disabled));
 });
 
+await check('an idle state read or mode change keeps a typed interval and range', () => {
+    input.value = '95';
+    ui.rangeMinInput.value = '40';
+    ui.rangeMaxInput.value = '100';
+    render({ ...idle, interval: null, jitterPercent: 0 });
+    render({ ...idle, jitterMode: 'off', jitterPercent: 0 });
+    ui.startButton.click();
+    assert.equal(sent.pop().interval, 95);
+    assert.equal(ui.rangeMinInput.value, '40');
+    assert.equal(ui.rangeMaxInput.value, '100');
+});
+
 await check('Start and Set Custom both reject invalid entries without discarding input', () => {
     for (const value of ['10', '30.5', '999999', '']) {
         input.validity.badInput = value === '';

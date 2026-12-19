@@ -51,7 +51,7 @@
         <div class="custom-interval-section">
             <h2 id="custom-interval-label" data-i18n="custom_interval">Custom Interval</h2>
             <div class="custom-interval-row">
-                <input type="number" id="custom-interval-value" min="30" max="86400" step="1" aria-labelledby="custom-interval-label" data-i18n-placeholder="custom_interval_placeholder">
+                <input type="number" id="custom-interval-value" disabled min="30" max="86400" step="1" aria-labelledby="custom-interval-label" data-i18n-placeholder="custom_interval_placeholder">
                 <button id="set-custom-interval" disabled data-i18n="set_custom">Set Custom</button>
             </div>
             <small class="input-hint" data-i18n="interval_bounds_hint">Enter whole seconds from 30 to 86400.</small>
@@ -73,9 +73,9 @@
                 <div class="range-section">
                     <h2 data-i18n="interval_range">Random interval range</h2>
                     <div class="range-inputs">
-                        <input type="number" id="range-min" min="30" max="86400" step="1" data-i18n-placeholder="interval_range_min">
+                        <input type="number" id="range-min" disabled min="30" max="86400" step="1" data-i18n-placeholder="interval_range_min">
                         <span class="range-dash" aria-hidden="true">–</span>
-                        <input type="number" id="range-max" min="30" max="86400" step="1" data-i18n-placeholder="interval_range_max">
+                        <input type="number" id="range-max" disabled min="30" max="86400" step="1" data-i18n-placeholder="interval_range_max">
                     </div>
                     <small class="input-hint" data-i18n="interval_bounds_hint">Enter whole seconds from 30 to 86400.</small>
                     <button id="set-range" disabled data-i18n="set_range">Set range</button>

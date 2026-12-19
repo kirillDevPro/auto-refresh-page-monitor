@@ -204,7 +204,8 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
 
     // Applying an interval also sends the selected sound and mode preferences.
     // Wait for the first successful state read before accepting these actions.
-    for (const control of [setCustomIntervalButton, setRangeButton, soundNotificationCheckbox,
+    for (const control of [customIntervalInput, rangeMinInput, rangeMaxInput,
+        setCustomIntervalButton, setRangeButton, soundNotificationCheckbox,
         refreshModeSelect, jitterModeSelect, recoverModeSelect]) {
         if (control) control.disabled = false;
     }
@@ -218,21 +219,19 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
 
     // Reflect a changed timer, leaving an in-progress edit alone on unrelated
     // storage notifications and countdown updates.
-    const intervalChanged = !!previous.isActive !== !!effectiveTabSettings.isActive
-        || previous.interval !== currentInterval
-        || !!previous.isCustom !== !!effectiveTabSettings.isCustom
-        || previous.jitterPercent !== effectiveTabSettings.jitterPercent;
-    if (intervalChanged) {
-        if (customIntervalInput) {
-            customIntervalInput.value = effectiveTabSettings.isActive && effectiveTabSettings.isCustom
-                ? currentInterval : '';
-        }
-        if (rangeMinInput && rangeMaxInput) {
-            const range = usesItemPercent && effectiveTabSettings.isActive
-                ? baseAndPercentToRange(currentInterval, itemPercent) : null;
-            rangeMinInput.value = range?.min ?? '';
-            rangeMaxInput.value = range?.max ?? '';
-        }
+    const active = !!effectiveTabSettings.isActive;
+    const intervalChanged = !!previous.isActive !== active || (active && (
+        previous.interval !== currentInterval || !!previous.isCustom !== !!effectiveTabSettings.isCustom
+    ));
+    if (customIntervalInput && intervalChanged) {
+        customIntervalInput.value = active && effectiveTabSettings.isCustom ? currentInterval : '';
+    }
+    const previousPercent = previous.jitterMode === 'on' ? Number(previous.jitterPercent) || 0 : 0;
+    const rangeChanged = intervalChanged || (active && previousPercent !== (usesItemPercent ? itemPercent : 0));
+    if (rangeMinInput && rangeMaxInput && rangeChanged) {
+        const range = usesItemPercent && active ? baseAndPercentToRange(currentInterval, itemPercent) : null;
+        rangeMinInput.value = range?.min ?? '';
+        rangeMaxInput.value = range?.max ?? '';
     }
 
     if (startButton) startButton.disabled = !!effectiveTabSettings.isActive;

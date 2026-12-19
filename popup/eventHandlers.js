@@ -80,7 +80,7 @@ async function ensureWebNavigationPermission() {
 
 /**
  * Send a message to the background service worker with retry handling.
- * Logs failures and shows a truncated error in the popup status line.
+ * Keep technical details in the console and localize the failed action.
  * @param {object} message - Runtime message to send.
  * @returns {Promise<void>}
  */
@@ -92,7 +92,10 @@ async function sendMessageToBackground(message) {
         await sendMessageWithRetry(message);
     } catch (error) {
         console.error("Popup error in eventHandlers:", error.message);
-        if (statusMessageEl) statusMessageEl.textContent = `${t('bulk_error')}: ${error.message.substring(0, 80)}`;
+        if (statusMessageEl) {
+            statusMessageEl.textContent = message.action.startsWith('update')
+                ? t('settings_save_error') : `${t(message.action)} · ${t('bulk_error')}`;
+        }
     }
 }
 
@@ -362,7 +365,7 @@ async function sendBulkMessage(message, { idempotent = true } = {}) {
         renderBulkResult(response && response.result);
     } catch (error) {
         console.error('Popup bulk error:', error.message);
-        if (bulkResultEl) bulkResultEl.textContent = `${t('bulk_error')}: ${error.message.substring(0, 80)}`;
+        if (bulkResultEl) bulkResultEl.textContent = t('bulk_error');
     } finally {
         setBulkButtonsDisabled(false);
     }
