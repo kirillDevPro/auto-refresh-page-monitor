@@ -14,15 +14,19 @@
 export function parseSchedulePattern(pattern) {
     if (typeof pattern !== 'string' || !pattern || /\s/.test(pattern)) return null;
     const prefix = pattern.endsWith('*');
-    const base = prefix ? pattern.slice(0, -1) : pattern;
-    const explicit = /^https?:\/\//i.test(base);
-    if (!explicit && /^[a-z][a-z0-9+.-]*:\/\//i.test(base)) return null;
+    const explicit = /^https?:\/\//i.test(pattern);
+    if (!explicit && /^[a-z][a-z0-9+.-]*:\/\//i.test(pattern)) return null;
+    // Keep a path wildcard through URL parsing. Otherwise a final '.*' or
+    // '..*' becomes a dot segment and broadens the rule to a whole directory.
+    // Only a wildcard directly after the authority must come off first.
+    const afterHost = prefix && /[/?#\\]/.test(pattern.replace(/^https?:\/\//i, ''));
+    const base = prefix && !afterHost ? pattern.slice(0, -1) : pattern;
     try {
         const url = new URL(explicit ? base : 'https://' + base);
         // A single-label host such as localhost needs an explicit scheme.
         if (!url.hostname || url.hostname.includes('*') || (!explicit && !url.hostname.includes('.'))) return null;
         const targets = explicit ? [url.href] : [url.href, new URL('http://' + base).href];
-        return { targets, prefix };
+        return { targets: afterHost ? targets.map(href => href.slice(0, -1)) : targets, prefix };
     } catch {
         return null;
     }
