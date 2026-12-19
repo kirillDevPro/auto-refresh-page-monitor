@@ -498,5 +498,17 @@ await check(38, 'a newer navigation supersedes a stale stuck-load snapshot', asy
     }
 });
 
+await check(39, 'a rounded resume deadline still supersedes an old periodic delivery', async id => {
+    await startRefreshForTab(id, { interval: 120, jitterMode: 'off' });
+    const name = tabAlarmName(id);
+    const old = { ...alarms.get(name), scheduledTime: Date.now() - 5600 };
+    alarms.set(name, { ...old, scheduledTime: old.scheduledTime + 120000 });
+    await pauseRefreshForTab(id);
+    await resumeRefreshForTab(id);
+    await chrome.alarms.onAlarm.fire(old);
+    assert.equal(reloads.some(r => r.id === id), false);
+    assert.ok(alarms.has(name));
+});
+
 console.log(`Reload races: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

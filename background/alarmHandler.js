@@ -107,13 +107,11 @@ const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
         const live = await chrome.alarms.get(alarm.name);
         if (live && live.scheduledTime > Date.now()) {
             if (alarm.periodInMinutes === undefined || live.periodInMinutes !== alarm.periodInMinutes) return;
-            // A timer restarted at the same interval also looks periodic.
-            // Consult the arming stamp only for an unexpectedly late next tick.
-            if (live.scheduledTime > alarm.scheduledTime + alarm.periodInMinutes * 60000) {
-                const key = `tab_${tabId}_lastArmed`;
-                const stored = await chrome.storage.local.get(key);
-                if (stored[key] > alarm.scheduledTime) return;
-            }
+            // A pause/resume may round the next deadline in either direction.
+            // Only the arming stamp distinguishes equal-period replacements.
+            const key = `tab_${tabId}_lastArmed`;
+            const stored = await chrome.storage.local.get(key);
+            if (stored[key] > alarm.scheduledTime) return;
         }
     }
     // Preserve a consumed one-shot while the worker retries a cold read.
