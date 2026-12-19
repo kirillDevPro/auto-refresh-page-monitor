@@ -62,7 +62,7 @@ async function mainInitialize() {
 
 chrome.runtime.onStartup.addListener(async () => {
     console.log("Extension startup event.");
-    await ensureInitialized();
+    await ensureInitialized().catch(error => console.warn('Startup will retry:', error?.message));
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -180,7 +180,6 @@ ensureInitialized().then(() => {
     // Retry after a delay
     setTimeout(() => {
         console.log('Retrying initialization after initial failure...');
-        resetInitialization();
         ensureInitialized().catch(console.error);
     }, 3000);
 });

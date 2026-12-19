@@ -37,7 +37,8 @@ export function initializeLifecycle(deps) {
  */
 export async function setupKeepaliveAlarm() {
     try {
-        await chrome.alarms.clear(ALARM_NAMES.KEEPALIVE);
+        const existing = await chrome.alarms.get(ALARM_NAMES.KEEPALIVE).catch(() => undefined);
+        if (existing?.periodInMinutes === KEEPALIVE_INTERVAL_MINUTES) return;
         await chrome.alarms.create(ALARM_NAMES.KEEPALIVE, {
             delayInMinutes: KEEPALIVE_INTERVAL_MINUTES,
             periodInMinutes: KEEPALIVE_INTERVAL_MINUTES
@@ -51,13 +52,14 @@ export async function setupKeepaliveAlarm() {
 /**
  * Handle the keepalive alarm tick: detect a prior suspension and run health/storage checks.
  * The alarm wakes the SW to run this handler; it does not hold the SW alive between ticks.
+ * @returns {Promise<boolean>} Whether this tick can run the timer sweeps.
  */
 export async function handleKeepaliveAlarm() {
     const now = Date.now();
     const timeSinceLastKeepalive = now - lastKeepaliveTime;
 
     // If more than threshold has passed, service worker was likely suspended
-    if (timeSinceLastKeepalive > SUSPENSION_THRESHOLD_MS) {
+    if (initialized && timeSinceLastKeepalive > SUSPENSION_THRESHOLD_MS) {
         console.warn(
             `Service worker was suspended for ${Math.round(timeSinceLastKeepalive / 1000)}s, reinitializing...`
         );
@@ -75,11 +77,17 @@ export async function handleKeepaliveAlarm() {
         }
 
         resetInitialization();
-        await ensureInitialized();
-        keepaliveFailCount = 0;
     }
 
     lastKeepaliveTime = now;
+    if (!initialized) {
+        try {
+            await ensureInitialized();
+        } catch {
+            // Bootstrap logged the failure. The periodic alarm will retry.
+            return false;
+        }
+    }
 
     // Cheap storage-liveness check on every wake (also keeps this tick busy).
     // getBytesInUse(null), NOT get(null): returns only the size without deserializing the whole
@@ -94,10 +102,15 @@ export async function handleKeepaliveAlarm() {
         if (keepaliveFailCount > MAX_KEEPALIVE_FAILURES) {
             console.error('Multiple keepalive failures, attempting full reset...');
             resetInitialization();
-            await ensureInitialized();
+            try {
+                await ensureInitialized();
+            } catch {
+                return false;
+            }
             keepaliveFailCount = 0;
         }
     }
+    return true;
 }
 
 /**
@@ -121,9 +134,9 @@ export function resetInitialization() {
 }
 
 /**
- * Run all initialization exactly once: invoke the injected mainInitialize(), then arm the
- * keepalive alarm, and set `initialized = true` only AFTER all async work succeeds. On error,
- * reset `initialized`/`bootstrapPromise` and rethrow without retrying (background.js owns retry).
+ * Arm the keepalive before reading storage, so a failed bootstrap has a durable retry.
+ * Set `initialized = true` only AFTER all async work succeeds. On error,
+ * reset `initialized`/`bootstrapPromise` for the short retry or next keepalive tick.
  */
 async function bootstrap() {
     if (initialized) {
@@ -133,14 +146,12 @@ async function bootstrap() {
 
     try {
         console.log('Starting bootstrap');
+        await setupKeepaliveAlarm();
 
         // Call the main initialization function from dependencies
         if (dependencies.mainInitialize) {
             await dependencies.mainInitialize();
         }
-
-        // Setup keepalive after successful initialization
-        await setupKeepaliveAlarm();
 
         // Mark as initialized only AFTER all async work completes successfully
         initialized = true;
@@ -159,8 +170,7 @@ async function bootstrap() {
         initialized = false;
         bootstrapPromise = null;
 
-        // Do NOT retry here — background.js already handles retry with setTimeout(3000)
-        // Having two independent retry paths causes race conditions (double bootstrap)
+        // All retries enter via ensureInitialized to share the pending bootstrap.
         throw error;
     }
 }
