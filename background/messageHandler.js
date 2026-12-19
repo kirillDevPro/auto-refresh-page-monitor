@@ -13,6 +13,7 @@ import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { recordLastUsedInterval, resolveStartInterval } from './startInterval.js';
 import { cancelPendingReload } from './inFlightTabs.js';
+import { runControl } from './controlQueue.js';
 
 let reapplyScheduledRefreshesToAllTabsFunc;
 let statisticsCollectorInstance;
@@ -108,7 +109,7 @@ export function setupMessageHandler(dependencies) {
             return true;
         }
 
-        handleTabMessage(request, tabId, sendResponse).catch((error) => {
+        runControl(() => handleTabMessage(request, tabId, sendResponse)).catch((error) => {
             console.error('handleTabMessage error:', error);
             try { sendResponse({ status: "error", message: error.message }); } catch (e) { /* port closed */ }
         });
@@ -365,6 +366,7 @@ async function handleTabMessage(request, tabId, sendResponse) {
         case 'resume': {
             const r = await resumeRefreshForTab(tabId);
             if (r.ok) safeSendResponse({ status: "resumed", settings: r.settings, remainingTimeForPopup: r.remainingTimeForPopup });
+            else if (r.error) safeSendResponse({ status: "error", message: r.error });
             else safeSendResponse({ status: "not_paused_or_inactive" });
             break;
         }

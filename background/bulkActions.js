@@ -23,6 +23,7 @@ import { resolveStartInterval } from './startInterval.js';
 import { ensureGlobalSettingsLoaded } from './settings.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { TAB_ALARM_PREFIX, MAX_ACTIVE_REFRESH_TABS } from './constants.js';
+import { runControl } from './controlQueue.js';
 
 /** Bulk apply/clear across the current window. */
 const BULK_START_WINDOW = 'bulkStartWindow';
@@ -39,10 +40,6 @@ const BULK_TOGGLE_GROUP = 'bulkToggleGroup';
  * @type {Set<string>}
  */
 export const BULK_ACTIONS = new Set([BULK_START_WINDOW, BULK_STOP_WINDOW, BULK_START_GROUP, BULK_STOP_GROUP, BULK_TOGGLE_GROUP]);
-
-// Serialize the decision and the whole batch. Starts share a global alarm
-// budget. A second toggle or explicit stop must see the preceding batch finish.
-let bulkQueue = Promise.resolve();
 
 /**
  * Count the refresh timers currently armed, across all tabs.
@@ -218,7 +215,7 @@ async function applyBulkAction(scope, id, action) {
     if (action === 'stop' || (action === 'toggle' && await anyActive(tabs))) {
         return { scope, ...await stopTabs(tabs), total: tabs.length };
     }
-    if (!await ensureGlobalSettingsLoaded('bulkActions')) return empty;
+    if (!await ensureGlobalSettingsLoaded('bulkActions')) throw new Error('Settings unavailable');
     const { eligible, skipped, total } = partitionEligible(tabs);
     const interval = await resolveStartInterval(null);
     const result = await admitAndArmEligibleTabs(eligible, interval);
@@ -227,9 +224,7 @@ async function applyBulkAction(scope, id, action) {
 
 /** A rejected query or start must not block later actions. */
 function queueBulkAction(scope, id, action) {
-    const result = bulkQueue.then(() => applyBulkAction(scope, id, action));
-    bulkQueue = result.catch(() => {});
-    return result;
+    return runControl(() => applyBulkAction(scope, id, action), true);
 }
 
 /** Toggle every tab in the current window, including paused timers. */

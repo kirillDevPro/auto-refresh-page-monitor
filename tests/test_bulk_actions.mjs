@@ -75,6 +75,34 @@ const ok = (m) => console.log(`[OK] ${m}`);
 const fail = (m) => { console.log(`[FAIL] ${m}`); failures++; };
 const eq = (a, b, m) => (a === b ? ok(`${m} -> ${JSON.stringify(a)}`) : fail(`${m}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`));
 
+// A transient settings failure must reach the popup's retry logic.
+{
+    reset();
+    tabs = { 1: { id: 1, url: 'https://a.com', windowId: 1 } };
+    store.tab_1 = { isActive: true, isPaused: true, interval: 60 };
+    const get = chrome.storage.sync.get;
+    chrome.storage.sync.get = async () => { throw new Error('test settings outage'); };
+    try {
+        eq((await send({ action: 'resume', tabId: 1 })).status, 'error', 'resume reports unreadable settings');
+        eq((await send({ action: 'bulkStartWindow', windowId: 1 })).status, 'error', 'bulk start reports unreadable settings');
+        eq((await send({ action: 'bulkStopWindow', windowId: 1 })).result.stopped, 1, 'stop remains available without settings');
+    } finally {
+        chrome.storage.sync.get = get;
+    }
+}
+
+// A bulk stop sees preceding starts even if the single-tab storage write was pending.
+{
+    reset();
+    tabs = { 1: { id: 1, url: 'https://a.com', windowId: 1 } };
+    const [, stop] = await Promise.all([
+        send({ action: 'start', tabId: 1, interval: 60 }),
+        send({ action: 'bulkStopWindow', windowId: 1 })
+    ]);
+    eq(stop.result.stopped, 1, 'window stop sees a preceding single-tab start');
+    eq((await state.getTabState(1)).isActive, false, 'stop leaves no live timer');
+}
+
 // START filters non-http, starts the rest, leaves other windows alone
 {
     reset();

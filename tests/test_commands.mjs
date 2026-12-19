@@ -127,6 +127,19 @@ const dispatch = (cmd, tab) => capturedCommandListener(cmd, tab);
     }
 }
 
+// Mixed group and single-tab toggles are ordered too.
+{
+    const tab = { id: 41, url: 'https://example.com', active: true, windowId: 1, groupId: 7 };
+    tabs = { 41: tab };
+    for (const pair of [['toggle-refresh', 'bulk-toggle-group'], ['bulk-toggle-group', 'toggle-refresh']]) {
+        await Promise.all(pair.map(command => dispatch(command, tab)));
+        eq((await state.getTabState(41)).isActive, false, pair.join(' then ') + ' returns to idle');
+        await msg.stopRefreshForTab(41);
+    }
+    await Promise.all([dispatch('bulk-toggle-window', tab), dispatch('toggle-pause', tab)]);
+    eq((await state.getTabState(41)).isPaused, true, 'pause waits for the preceding window toggle');
+}
+
 // non-refreshable active tab: TAB command ignored, no throw
 {
     tabs = { 14: { id: 14, url: 'chrome://settings', active: true, windowId: 1 } }; store = {};

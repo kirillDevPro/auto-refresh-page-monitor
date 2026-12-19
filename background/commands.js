@@ -20,6 +20,7 @@
 import { toggleRefreshForTab, togglePauseForTab } from './messageHandler.js';
 import { isRefreshableUrl } from './scheduler.js';
 import { bulkToggleWindow, bulkToggleGroup } from './bulkActions.js';
+import { runControl } from './controlQueue.js';
 
 /** Start the tab's timer, or stop it if one is already running. */
 const TOGGLE_REFRESH = 'toggle-refresh';
@@ -104,7 +105,7 @@ async function handleCommand(command, tab) {
         // each handler applies itself. Do NOT pre-gate here: stopping and pausing must work even on a
         // tab that navigated to chrome:// or during a degraded settings read — otherwise a running
         // timer could not be stopped by shortcut.
-        await tabHandler(target);
+        await runControl(() => tabHandler(target));
         return;
     }
 

@@ -18,6 +18,7 @@ import { isRefreshableUrl } from './scheduler.js';
 import { getGlobalAppSettings, isGlobalSettingsLoaded, loadGlobalSettings } from './settings.js';
 import { INTERVAL_PRESETS } from '../shared/intervalPresets.js';
 import { loadMenuLocale, tMenu } from './i18n.js';
+import { runControl } from './controlQueue.js';
 
 // Menu item ids (namespaced to avoid clashes with any future menus).
 const PARENT_ID = 'pau_ctx_parent';
@@ -226,7 +227,7 @@ async function handleStorageChange(changes, area) {
 export function initializeContextMenu() {
     if (!chrome.contextMenus) return;
 
-    chrome.contextMenus.onClicked.addListener(handleClick);
+    chrome.contextMenus.onClicked.addListener((info, tab) => runControl(() => handleClick(info, tab)));
 
     // Keep the menu in sync with whichever tab the user will right-click.
     if (chrome.tabs.onActivated) {
