@@ -8,7 +8,6 @@
 import {
     statusMessageEl,
     presetButtons,
-    customIntervalInput,
     soundNotificationCheckbox,
     refreshModeSelect,
     jitterModeSelect,
@@ -91,101 +90,62 @@ async function sendMessageToBackground(message) {
         // Start/Stop click would be silently lost. Mutations are idempotent on the background side,
         // so a duplicate is harmless.
         await sendMessageWithRetry(message);
-        // UI updates are now primarily driven by storage changes or direct 'updatePopupUI' messages.
     } catch (error) {
         console.error("Popup error in eventHandlers:", error.message);
-        if (statusMessageEl) statusMessageEl.textContent = `Error: ${error.message.substring(0, 100)}`;
+        if (statusMessageEl) statusMessageEl.textContent = t('popup_tab_error');
     }
 }
 
-/**
- * Attach click listeners to preset buttons that start refreshes for the current tab.
- * @param {number|null|undefined} currentTabId - Active tab id to target.
- * @returns {void}
- */
+/** Start a fixed interval using the current tab preferences. */
+function startInterval(tabId, interval, isCustom) {
+    return sendMessageToBackground({
+        action: 'start', tabId, interval, isCustom,
+        soundEnabled: soundNotificationCheckbox.checked,
+        refreshMode: getRefreshMode(), jitterMode: getJitterMode(), recoverMode: getRecoverMode()
+    });
+}
+
+/** Apply a preset immediately, replacing any previous custom range. */
 export function setupPresetButtonListeners(currentTabId) {
     presetButtons.forEach(button => {
         button.addEventListener('click', () => {
-            if (!currentTabId) return;
-            const interval = parseInt(button.dataset.interval);
-            sendMessageToBackground({
-                action: 'start', tabId: currentTabId, interval: interval,
-                isCustom: false, soundEnabled: soundNotificationCheckbox.checked,
-                refreshMode: getRefreshMode(), jitterMode: getJitterMode(), recoverMode: getRecoverMode()
-            });
+            if (currentTabId) startInterval(currentTabId, Number(button.dataset.interval), false);
         });
     });
 }
 
 /**
- * Attach the custom interval button listener.
- * Validates input and starts a custom refresh, or shows the minimum-interval warning.
- * @param {number|null|undefined} currentTabId - Active tab id to target.
- * @param {HTMLInputElement} customIntervalInputElement - Custom interval input.
- * @param {HTMLElement} setCustomIntervalBtnElement - Button that applies the custom interval.
- * @returns {void}
+ * Both entry points reject invalid input. A browser number field may expose
+ * an empty value while the user is still typing an incomplete number.
  */
-export function setupCustomIntervalButtonListener(currentTabId, customIntervalInputElement, setCustomIntervalBtnElement) {
-    setCustomIntervalBtnElement.addEventListener('click', () => {
-        if (!currentTabId) return;
-        const interval = parseIntervalInput(customIntervalInputElement.value);
-        if (interval !== null) {
-            sendMessageToBackground({
-                action: 'start', tabId: currentTabId, interval: interval,
-                isCustom: true, soundEnabled: soundNotificationCheckbox.checked,
-                refreshMode: getRefreshMode(), jitterMode: getJitterMode(), recoverMode: getRecoverMode()
-            });
-        } else {
-            if (statusMessageEl) statusMessageEl.textContent = t('min_interval_warning');
-            customIntervalInputElement.value = '';
-        }
+function applyCustomInterval(tabId, input) {
+    const interval = parseIntervalInput(input.value);
+    if (interval === null || input.validity?.badInput) {
+        if (statusMessageEl) statusMessageEl.textContent = t('min_interval_warning');
+        input.focus();
+        input.reportValidity();
+        return;
+    }
+    startInterval(tabId, interval, true);
+}
+
+/** Apply the custom interval without silently substituting a preset. */
+export function setupCustomIntervalButtonListener(currentTabId, input, button) {
+    button.addEventListener('click', () => {
+        if (currentTabId) applyCustomInterval(currentTabId, input);
     });
 }
 
-/**
- * Attach the Start button listener.
- * Chooses the interval from custom input, active preset, first preset, or a 60-second fallback when
- * the tab is idle or paused; otherwise reuses the current interval.
- * @param {number|null|undefined} currentTabId - Active tab id to target.
- * @param {HTMLElement} startBtnElement - Start button.
- * @param {HTMLInputElement} customIntervalInputElement - Custom interval input.
- * @returns {void}
- */
-export function setupStartButtonListener(currentTabId, startBtnElement, customIntervalInputElement) {
-     startBtnElement.addEventListener('click', () => {
-        if (!currentTabId) return;
-        let intervalToStart = currentActiveTabSettings.interval;
-        let isCustom = currentActiveTabSettings.isCustom || false;
-        let isCurrentlyPaused = currentActiveTabSettings.isPaused || false;
-
-        if (!currentActiveTabSettings.isActive || isCurrentlyPaused) {
-            const customVal = parseIntervalInput(customIntervalInputElement.value);
-            if (customVal !== null) {
-                intervalToStart = customVal;
-                isCustom = true;
-            } else {
-                const activePreset = document.querySelector('.presets-section button.active');
-                if (activePreset?.dataset?.interval) {
-                    const parsed = parseInt(activePreset.dataset.interval, 10);
-                    if (!isNaN(parsed) && parsed > 0) {
-                        intervalToStart = parsed;
-                        isCustom = false;
-                    }
-                } else if (!intervalToStart && presetButtons?.length > 0 && presetButtons[0]?.dataset?.interval) {
-                    const parsed = parseInt(presetButtons[0].dataset.interval, 10);
-                    intervalToStart = !isNaN(parsed) && parsed > 0 ? parsed : 60;
-                    isCustom = false;
-                } else if (!intervalToStart) {
-                    intervalToStart = 60; // Fallback default
-                    isCustom = false;
-                }
-            }
+/** Only an empty Start on an idle tab uses the default preset. */
+export function setupStartButtonListener(currentTabId, button, input) {
+    button.addEventListener('click', () => {
+        if (!currentTabId || currentActiveTabSettings.isActive) return;
+        if (input.value !== '' || input.validity?.badInput) {
+            applyCustomInterval(currentTabId, input);
+            return;
         }
-        sendMessageToBackground({
-            action: 'start', tabId: currentTabId, interval: intervalToStart,
-            isCustom: isCustom, soundEnabled: soundNotificationCheckbox.checked,
-            refreshMode: getRefreshMode(), jitterMode: getJitterMode(), recoverMode: getRecoverMode()
-        });
+        const interval = parseIntervalInput(presetButtons[0]?.dataset.interval) ?? 60;
+        startInterval(currentTabId, interval, false);
     });
 }
 

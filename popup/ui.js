@@ -33,22 +33,14 @@ export const countdownTimerEl = document.getElementById('countdown-timer');
 export const timerDisplaySection = document.querySelector('.timer-display-section');
 export const bulkResultEl = document.getElementById('bulk-result');
 
-let countdownIntervalId = null; // setInterval id for the countdown display.
+let countdownIntervalId = null;
+let latestRequest = 0;
+let emptyCountdowns = 0;
 export let currentActiveTabSettings = {}; // Latest known full tabSettings.
 
 // Localization is initialized and refreshed centrally in popup.js
 // (initializePopupI18n + a storage.onChanged listener), so there are no duplicate
 // initializeLanguage()/listeners here.
-
-/**
- * Store the latest known full tabSettings object in the module-level
- * currentActiveTabSettings cache (read elsewhere, e.g. by the start button handler).
- * @param {object} settings - The tab settings object to cache.
- * @returns {void}
- */
-export function setCurrentActiveTabSettings(settings) {
-    currentActiveTabSettings = settings;
-}
 
 /**
  * Render preset buttons from the shared INTERVAL_PRESETS list and update the presetButtons binding.
@@ -71,31 +63,31 @@ export function buildPresetButtons() {
 
 
 /**
- * Start (or restart) the 1s countdown display from the given remaining seconds. Clears any
- * existing interval first; if the value is NaN or <= 0 it stops the display instead. Shows
- * the timer section and ticks the displayed time down once per second (clamped at 0).
- * @param {number} initialRemainingSeconds - Seconds remaining until the next refresh.
- * @returns {void}
+ * Render against a wall-clock deadline, including after a delayed tick.
+ * A periodic alarm can advance without changing any stored value (smart
+ * pause). At zero ask the worker for the new deadline, with at most one
+ * pending request and a slower retry if the new alarm is not ready yet.
  */
-export function startOrUpdateCountdownDisplay(initialRemainingSeconds) {
-    if (countdownIntervalId) clearInterval(countdownIntervalId);
-
-    let timeToDisplay = initialRemainingSeconds;
-    if (isNaN(timeToDisplay) || timeToDisplay <= 0) {
-        stopCountdownDisplay();
-        return;
+function startOrUpdateCountdownDisplay(seconds, tabId) {
+    if (countdownIntervalId !== null) clearInterval(countdownIntervalId);
+    const initial = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+    const deadline = Date.now() + initial * 1000;
+    emptyCountdowns = initial > 0 ? 0 : Math.min(emptyCountdowns + 1, 5);
+    if (countdownTimerEl) {
+        countdownTimerEl.textContent = formatTime(initial);
+        countdownTimerEl.style.display = 'block';
     }
-
-    if (countdownTimerEl) countdownTimerEl.textContent = formatTime(timeToDisplay);
     if (timerDisplaySection) timerDisplaySection.style.display = 'block';
-    if (countdownTimerEl) countdownTimerEl.style.display = 'block';
 
     countdownIntervalId = setInterval(() => {
-        timeToDisplay--;
-        if (countdownTimerEl) {
-            countdownTimerEl.textContent = formatTime(timeToDisplay < 0 ? 0 : timeToDisplay);
+        const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        if (countdownTimerEl) countdownTimerEl.textContent = formatTime(remaining);
+        if (!remaining) {
+            clearInterval(countdownIntervalId);
+            countdownIntervalId = null;
+            fetchAndUpdateUIPopup(tabId);
         }
-    }, 1000);
+    }, Math.max(1, emptyCountdowns) * 1000);
 }
 
 /**
@@ -103,7 +95,8 @@ export function startOrUpdateCountdownDisplay(initialRemainingSeconds) {
  * section and the countdown element.
  * @returns {void}
  */
-export function stopCountdownDisplay() {
+function stopCountdownDisplay() {
+    emptyCountdowns = 0;
     if (countdownIntervalId) clearInterval(countdownIntervalId);
     countdownIntervalId = null;
     if (timerDisplaySection) timerDisplaySection.style.display = 'none';
@@ -139,9 +132,10 @@ export function resolveTheme(theme) {
  */
 export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPopup, currentTabId) {
     if (!currentTabId) return;
-    setCurrentActiveTabSettings(tabSettings || {}); // Store for startButton
+    const previous = currentActiveTabSettings;
+    currentActiveTabSettings = tabSettings || {};
 
-    const effectiveTabSettings = tabSettings || {};
+    const effectiveTabSettings = currentActiveTabSettings;
     const effectiveGlobalSettings = globalSettings || { theme: 'auto' };
 
     document.body?.classList.toggle('dark-theme', resolveTheme(effectiveGlobalSettings.theme) === 'dark');
@@ -171,7 +165,7 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
             // A separate key 'status_active', not 'status': popup.html already renders the
             // static prefix "Status:", otherwise we'd get a duplicated "Status: Status (60s)".
             // The tilde signals that the interval is randomized.
-            statusText = `${t('status_active')} (${jitterActive ? '~' : ''}${currentInterval}s)`;
+            statusText = `${t('status_active')} (${jitterActive ? '~' : ''}${currentInterval}${t('unit_sec_short')})`;
         }
     } else {
         statusText = t('idle');
@@ -213,49 +207,44 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
         }
     });
 
-    if (customIntervalInput) {
-        if (effectiveTabSettings.isActive && effectiveTabSettings.isCustom) {
-            customIntervalInput.value = currentInterval;
-        } else if (!effectiveTabSettings.isActive) {
-            customIntervalInput.value = '';
+    // Reflect a changed timer, leaving an in-progress edit alone on unrelated
+    // storage notifications and countdown updates.
+    const intervalChanged = !!previous.isActive !== !!effectiveTabSettings.isActive
+        || previous.interval !== currentInterval
+        || !!previous.isCustom !== !!effectiveTabSettings.isCustom
+        || previous.jitterPercent !== effectiveTabSettings.jitterPercent;
+    if (intervalChanged) {
+        if (customIntervalInput) {
+            customIntervalInput.value = effectiveTabSettings.isActive && effectiveTabSettings.isCustom
+                ? currentInterval : '';
+        }
+        if (rangeMinInput && rangeMaxInput) {
+            const range = usesItemPercent && effectiveTabSettings.isActive
+                ? baseAndPercentToRange(currentInterval, itemPercent) : null;
+            rangeMinInput.value = range?.min ?? '';
+            rangeMaxInput.value = range?.max ?? '';
         }
     }
 
-    // Reflect an active range back into the min/max inputs, derived from the stored (interval,
-    // jitterPercent) pair — the range is never persisted as separate fields (see shared/intervalRange).
-    if (rangeMinInput && rangeMaxInput) {
-        if (usesItemPercent && effectiveTabSettings.isActive) {
-            const { min, max } = baseAndPercentToRange(currentInterval, itemPercent);
-            rangeMinInput.value = min;
-            rangeMaxInput.value = max;
-        } else if (!effectiveTabSettings.isActive) {
-            rangeMinInput.value = '';
-            rangeMaxInput.value = '';
-        }
+    if (startButton) startButton.disabled = !!effectiveTabSettings.isActive;
+    if (pauseButton) {
+        pauseButton.disabled = !effectiveTabSettings.isActive;
+        pauseButton.textContent = t(isPaused ? 'resume' : 'pause');
     }
-
-    if (startButton) startButton.disabled = effectiveTabSettings.isActive && !isPaused;
-    if (pauseButton) pauseButton.disabled = !effectiveTabSettings.isActive;
     if (stopButton) stopButton.disabled = !effectiveTabSettings.isActive;
 
-    if (isPaused) {
-        if (pauseButton) pauseButton.textContent = t('start');
-        if (countdownIntervalId) clearInterval(countdownIntervalId);
-        countdownIntervalId = null; // Mirror stopCountdownDisplay so no stale interval id lingers.
-        let displayTime = remainingTimeForPopup !== undefined ? remainingTimeForPopup : currentInterval;
-        if (countdownTimerEl) countdownTimerEl.textContent = formatTime(displayTime);
-        if (timerDisplaySection) timerDisplaySection.style.display = displayTime > 0 ? 'block' : 'none';
-        if (countdownTimerEl) countdownTimerEl.style.display = displayTime > 0 ? 'block' : 'none';
-    } else {
-        if (pauseButton) pauseButton.textContent = t('pause');
-        if (effectiveTabSettings.isActive) {
-            startOrUpdateCountdownDisplay(remainingTimeForPopup !== undefined ? remainingTimeForPopup : currentInterval);
-        } else {
-            stopCountdownDisplay();
-        }
-    }
+    const remaining = remainingTimeForPopup ?? currentInterval;
     if (!effectiveTabSettings.isActive) {
         stopCountdownDisplay();
+    } else if (isPaused) {
+        stopCountdownDisplay();
+        if (countdownTimerEl) {
+            countdownTimerEl.textContent = formatTime(remaining);
+            countdownTimerEl.style.display = 'block';
+        }
+        if (timerDisplaySection) timerDisplaySection.style.display = 'block';
+    } else {
+        startOrUpdateCountdownDisplay(remaining, currentTabId);
     }
 }
 
@@ -263,38 +252,31 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
  * Fetch the current global settings (from sync storage) and per-tab state (from the
  * background service worker, via sendMessageWithRetry), then call updateUIDisplay to render
  * the popup. Migrates existing users whose stored settings predate the 'auto' theme option
- * (no theme key) to 'dark', and falls back to rendering an idle UI if the background does
- * not respond or an error occurs. No-op when currentTabId is falsy.
+ * (no theme key) to 'dark'. Ignore stale replies. Keep the last known
+ * state and retry a running countdown after a messaging outage.
  * @param {number} currentTabId - The active tab id to fetch and render state for.
  * @returns {Promise<void>}
  */
 export async function fetchAndUpdateUIPopup(currentTabId) {
     if (!currentTabId) return;
-    // Get global settings first. Small prefs (theme/defaultSoundEnabled/language) live in
-    // chrome.storage.sync (synced across devices); the big rule lists live in local, but the
-    // popup doesn't need them, so we read only sync.
-    const globalData = await chrome.storage.sync.get('globalSettings');
-    const currentGlobalSettings = globalData.globalSettings || { theme: 'auto', defaultSoundEnabled: false };
-    // Same migration as in background/settings.js: existing users whose settings were saved
-    // before the 'auto' option existed (no theme key) are rendered as 'dark', not as empty/light.
-    // The popup reads sync directly, so the background's in-memory guard does not reach here.
-    if (globalData.globalSettings && !('theme' in currentGlobalSettings)) {
-        currentGlobalSettings.theme = 'dark';
-    }
-
-    // Then get tab-specific state from background. Retry guards against the cold-start /
-    // service-worker replacement race after update/sleep; otherwise an active tab would render idle.
+    const request = ++latestRequest;
     try {
-        const response = await sendMessageWithRetry({ action: 'getTabState', tabId: currentTabId });
-        if (response && response.settings) {
-            updateUIDisplay(response.settings, currentGlobalSettings, response.remainingTimeForPopup, currentTabId);
-        } else {
-            // Fallback if background doesn't respond as expected
-            updateUIDisplay({}, currentGlobalSettings, 0, currentTabId);
-        }
+        const [globalData, response] = await Promise.all([
+            chrome.storage.sync.get('globalSettings'),
+            sendMessageWithRetry({ action: 'getTabState', tabId: currentTabId })
+        ]);
+        if (request !== latestRequest) return;
+        // An existing profile without a theme predates the 'auto' default.
+        const prefs = globalData.globalSettings
+            ? { theme: 'dark', ...globalData.globalSettings }
+            : { theme: 'auto', defaultSoundEnabled: false };
+        updateUIDisplay(response?.settings, prefs, response?.remainingTimeForPopup, currentTabId);
     } catch (error) {
-        console.error("Error fetching tab state after retries:", error.message);
-        // updateUIDisplay({}) below sets the t('idle') status itself, so no separate assignment is needed
-        updateUIDisplay({}, currentGlobalSettings, 0, currentTabId);
+        if (request !== latestRequest) return;
+        console.error('Error fetching popup state:', error.message);
+        if (currentActiveTabSettings.isActive && !currentActiveTabSettings.isPaused && countdownIntervalId === null) {
+            startOrUpdateCountdownDisplay(0, currentTabId);
+        }
+        if (statusMessageEl) statusMessageEl.textContent = t('popup_tab_error');
     }
 }

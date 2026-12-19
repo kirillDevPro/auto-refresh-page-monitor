@@ -20,7 +20,7 @@
 
         <div class="status-section">
             <p>
-                <span data-i18n="status">Status</span>: <span id="status-message" data-i18n="idle">Idle</span>
+                <span data-i18n="status">Status</span>: <span id="status-message" role="status" data-i18n="idle">Idle</span>
                 <span class="separator">|</span>
                 <span data-i18n="refreshes">Refreshes</span>: <span id="refresh-count">0</span>
             </p>
@@ -49,18 +49,18 @@
         </div>
 
         <div class="custom-interval-section">
-            <h2 data-i18n="custom_interval">Custom Interval</h2>
+            <h2 id="custom-interval-label" data-i18n="custom_interval">Custom Interval</h2>
             <div class="custom-interval-row">
-                <input type="number" id="custom-interval-value" min="30" max="86400" step="1" data-i18n-placeholder="custom_interval_placeholder">
+                <input type="number" id="custom-interval-value" min="30" max="86400" step="1" aria-labelledby="custom-interval-label" data-i18n-placeholder="custom_interval_placeholder">
                 <button id="set-custom-interval" data-i18n="set_custom">Set Custom</button>
             </div>
             <small class="input-hint" data-i18n="min_interval_warning">Minimum interval is 30 seconds.</small>
         </div>
 
         <div class="controls-section">
-            <button id="start-refresh" data-i18n="start">Start</button>
-            <button id="pause-refresh" data-i18n="pause">Pause</button>
-            <button id="stop-refresh" data-i18n="stop">Stop</button>
+            <button id="start-refresh" data-i18n="start" disabled>Start</button>
+            <button id="pause-refresh" data-i18n="pause" disabled>Pause</button>
+            <button id="stop-refresh" data-i18n="stop" disabled>Stop</button>
         </div>
 
         <!-- Advanced drawer: the interval range and the four per-tab option overrides are set-once-and-

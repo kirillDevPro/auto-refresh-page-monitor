@@ -36,7 +36,6 @@ import {
 } from './eventHandlers.js';
 import {
     setupStorageChangeListener,
-    setupRuntimeMessageListener,
     setupSystemThemeChangeListener
 } from './listeners.js';
 import {
@@ -121,7 +120,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Setup global listeners
     setupStorageChangeListener(getCurrentTabId);
-    setupRuntimeMessageListener(getCurrentTabId);
     setupSystemThemeChangeListener(getCurrentTabId); // The 'auto' theme follows the OS scheme live
     
     // Watch settings changes to update the language

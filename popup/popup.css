@@ -672,20 +672,26 @@ h2 {
     transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
-.controls-section button:hover {
+.controls-section button:disabled {
+    opacity: 0.45;
+    cursor: default;
+    box-shadow: none;
+}
+
+.controls-section button:hover:not(:disabled) {
     box-shadow: var(--md-sys-elevation-2);
 }
 
-.controls-section button:hover::before {
+.controls-section button:hover:not(:disabled)::before {
     opacity: 0.08;
 }
 
-.controls-section button:active {
+.controls-section button:active:not(:disabled) {
     box-shadow: var(--md-sys-elevation-1);
     transform: scale(0.98);
 }
 
-.controls-section button:active::before {
+.controls-section button:active:not(:disabled)::before {
     opacity: 0.12;
 }
 

@@ -1,7 +1,4 @@
-// Popup reactive listeners: wires chrome.storage.onChanged, the prefers-color-scheme media query,
-// and chrome.runtime.onMessage so the popup UI re-syncs whenever this tab's state, the global
-// settings, the OS color scheme, or a background-pushed update changes. Each listener refetches the
-// full UI for the current tab via fetchAndUpdateUIPopup to keep rendering consistent.
+// Refresh the current tab when storage or the system theme changes.
 import { fetchAndUpdateUIPopup } from './ui.js';
 
 /**
@@ -36,24 +33,5 @@ export function setupSystemThemeChangeListener(getCurrentTabId) {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
         const currentTabId = getCurrentTabId();
         if (currentTabId) fetchAndUpdateUIPopup(currentTabId);
-    });
-}
-
-/**
- * Register a chrome.runtime.onMessage listener that refetches the popup UI when the background
- * sends an 'updatePopupUI' message for the current tab (data potentially fresher than the
- * storage listener alone), then acknowledges. Returns true to keep the message channel open
- * for any async response elsewhere.
- * @param {() => (number|undefined)} getCurrentTabId - Returns the active tab id, or falsy if none.
- */
-export function setupRuntimeMessageListener(getCurrentTabId) {
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-        const currentTabId = getCurrentTabId();
-        if (message.action === 'updatePopupUI' && message.tabId === currentTabId) {
-            // This message comes from background with potentially fresher data than storage listener alone
-             fetchAndUpdateUIPopup(currentTabId); // Re-fetch all to ensure consistency
-            sendResponse({status: "Popup UI update triggered by background message"});
-        }
-        return true; // Keep channel open for async response if needed elsewhere
     });
 }
