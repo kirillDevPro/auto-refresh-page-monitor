@@ -35,11 +35,12 @@ export class StatisticsCollector {
     /**
      * Read lazily so merely waking the worker never loads the entire history.
      * A rejected read must abort the update, or writing defaults would erase it.
+     * @param {number} [startTime] - First event time if no history exists.
      * @returns {Promise<object>} Stored statistics, or defaults only if absent.
      */
-    async _readStatistics() {
+    async _readStatistics(startTime) {
         const { statistics } = await chrome.storage.local.get('statistics');
-        return statistics ?? this.getDefaultStatistics();
+        return statistics ?? this.getDefaultStatistics(startTime);
     }
 
     /** @returns {Promise<object>} A snapshot including all earlier refreshes. */
@@ -69,7 +70,7 @@ export class StatisticsCollector {
             const batch = [];
             this._enqueue(async () => {
                 if (this._pendingRefreshes === batch) this._pendingRefreshes = null;
-                const stats = await this._readStatistics();
+                const stats = await this._readStatistics(batch[0].timestamp);
                 stats.general.extensionStartTime ||= batch[0].timestamp;
                 for (const event of batch) this._applyRefresh(stats, event);
                 await this.saveStatistics(stats);
@@ -259,8 +260,9 @@ export class StatisticsCollector {
      * @returns {Promise<void>}
      */
     resetStatistics() {
+        const resetAt = Date.now();
         return this._enqueue(() => chrome.storage.local.set({
-            statistics: this.getDefaultStatistics()
+            statistics: this.getDefaultStatistics(resetAt)
         }));
     }
 
@@ -280,18 +282,19 @@ export class StatisticsCollector {
 
     /**
      * Build a fresh, empty statistics object with general counters seeded
-     * (extensionStartTime and lastResetDate set to now) and empty daily,
+     * (extensionStartTime and lastResetDate set to the event time) and empty daily,
      * urls, and intervals maps.
+     * @param {number} [startTime] - Timestamp of the first refresh or reset.
      * @returns {object} A default statistics object.
      */
-    getDefaultStatistics() {
+    getDefaultStatistics(startTime = Date.now()) {
         return {
             general: {
                 totalRefreshes: 0,
-                extensionStartTime: Date.now(),
+                extensionStartTime: startTime,
                 totalActiveTime: 0,
                 averageInterval: 0,
-                lastResetDate: Date.now()
+                lastResetDate: startTime
             },
             daily: {},
             urls: {},

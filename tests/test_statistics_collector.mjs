@@ -33,6 +33,10 @@ const local = {
 };
 global.chrome = { storage: { local } };
 const { statisticsCollector: collector } = await import('../background/statisticsCollector.js');
+const { setupMessageHandler } = await import('../background/messageHandler.js');
+let onMessage;
+chrome.runtime = { onMessage: { addListener(listener) { onMessage = listener; } } };
+setupMessageHandler({ statisticsCollector: collector });
 assert.equal(reads, 0, 'waking the service worker should not deserialize history');
 const url = 'https://stats.example/';
 let passed = 0;
@@ -92,10 +96,32 @@ await check('reset is ordered after a blocked write and before subsequent refres
 
 await check('reset failure reaches the message handler and leaves the queue usable', async () => {
     failWrite = true;
-    await assert.rejects(collector.resetStatistics(), /write unavailable/);
+    const response = await new Promise(resolve => onMessage({ action: 'resetStatistics' }, {}, resolve));
+    assert.equal(response.status, 'error');
     failWrite = false;
     await collector.recordRefresh(1, url, 45);
     assert.equal(stored.general.totalRefreshes, 1);
+});
+
+await check('a delayed first read or reset cannot start the history after the event', async () => {
+    stored = undefined;
+    const now = Date.now;
+    let time = now();
+    Date.now = () => time;
+    try {
+        const first = collector.recordRefresh(1, url, 60);
+        time += 20;
+        await first;
+        assert.equal(stored.general.extensionStartTime, stored.urls[url].firstSeen);
+        assert.equal(stored.general.lastResetDate, stored.urls[url].firstSeen);
+        const reset = collector.resetStatistics();
+        const second = collector.recordRefresh(2, url, 45);
+        time += 20;
+        await Promise.all([reset, second]);
+        assert.equal(stored.general.lastResetDate, stored.urls[url].firstSeen);
+    } finally {
+        Date.now = now;
+    }
 });
 
 await check('100 concurrent events need one storage cycle and preserve all counters', async () => {
