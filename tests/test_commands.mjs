@@ -17,6 +17,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 let tabs = {}, store = {}, alarms = {};
 let capturedCommandListener = null;
+let onMessage;
 
 global.chrome = {
     commands: { onCommand: { addListener: (fn) => { capturedCommandListener = fn; } } },
@@ -54,7 +55,7 @@ global.chrome = {
     },
     action: { setIcon: async () => {}, setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
     windows: { get: async (id) => ({ id, focused: true }) },
-    runtime: { lastError: null, onMessage: { addListener: () => {} } }
+    runtime: { lastError: null, onMessage: { addListener: fn => { onMessage = fn; } } }
 };
 
 const state = await import('../background/state.js');
@@ -141,6 +142,28 @@ const dispatch = (cmd, tab) => capturedCommandListener(cmd, tab);
     await msg.stopRefreshForTab(41);
     await Promise.all([dispatch('bulk-toggle-window', undefined), dispatch('toggle-pause', tab)]);
     eq((await state.getTabState(41)).isPaused, true, 'pause waits for a preceding active-tab lookup');
+}
+
+// Pending bulk work must not reverse the order of popup and shortcut commands.
+{
+    const tab = { id: 42, url: 'https://example.com', active: true, windowId: 1 };
+    tabs = { 42: tab };
+    const send = request => new Promise(resolve => onMessage(request, {}, resolve));
+    const query = chrome.tabs.query;
+    const release = Promise.withResolvers();
+    chrome.tabs.query = async params => {
+        if (params.windowId === 2) await release.promise;
+        return query(params);
+    };
+    const batch = send({ action: 'bulkStopWindow', windowId: 2 });
+    const start = dispatch('toggle-refresh', tab);
+    await new Promise(resolve => setImmediate(resolve));
+    const pause = send({ action: 'pause', tabId: tab.id });
+    release.resolve();
+    await Promise.all([batch, start, pause]);
+    chrome.tabs.query = query;
+    eq((await pause).status, 'paused', 'popup pause respects a queued shortcut start');
+    eq((await state.getTabState(42)).isPaused, true, 'queued mixed controls leave the tab paused');
 }
 
 // non-refreshable active tab: TAB command ignored, no throw

@@ -463,5 +463,16 @@ for (const revoke of [true, false]) {
     });
 }
 
+await check(36, 'an earlier periodic fire cannot preempt a restart with the same period', async id => {
+    await startRefreshForTab(id, { interval: 120, jitterMode: 'off' });
+    const old = { ...alarms.get(tabAlarmName(id)), scheduledTime: Date.now() - 5000 };
+    await stopRefreshForTab(id);
+    await startRefreshForTab(id, { interval: 120, jitterMode: 'off' });
+    await chrome.alarms.onAlarm.fire(old);
+    assert.equal(reloads.some(r => r.id === id), false);
+    await fire(id);
+    assert.equal(reloads.filter(r => r.id === id).length, 1, 'real periodic delivery still runs');
+});
+
 console.log(`Reload races: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

@@ -72,11 +72,9 @@ export const HANDLED_COMMANDS = Object.freeze([
  *
  * chrome.commands.onCommand passes the active tab in MV3, but fall back to an explicit query rather
  * than dropping the keystroke if it ever arrives undefined.
- * @param {chrome.tabs.Tab} [tab] - The tab Chrome handed the listener.
  * @returns {Promise<chrome.tabs.Tab|null>} A tab with a usable id, or null.
  */
-async function resolveTargetTab(tab) {
-    if (tab && Number.isInteger(tab.id) && tab.id > 0) return tab;
+async function lookupActiveTab() {
     try {
         const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
         return active && Number.isInteger(active.id) && active.id > 0 ? active : null;
@@ -98,14 +96,20 @@ async function handleCommand(command, tab) {
     const scopeHandler = SCOPE_COMMAND_HANDLERS[command];
     if (!tabHandler && !scopeHandler) return;
 
-    if (tabHandler && tab?.id) cancelPendingReload(tab.id);
+    const handler = tabHandler || scopeHandler;
+    if (Number.isInteger(tab?.id) && tab.id > 0) {
+        if (tabHandler) cancelPendingReload(tab.id);
+        // A known tab must enter its update queue synchronously when the
+        // batch completes. An extra await here lets a later popup action pass.
+        return runControl(() => handler(tab), !!scopeHandler);
+    }
     // Reserve the command's position before resolving a missing target. A
     // fallback lookup is exclusive since we don't yet know which tab it affects.
-    const lookup = resolveTargetTab(tab);
+    const lookup = lookupActiveTab();
     return runControl(async () => {
         const target = await lookup;
-        if (target) await (tabHandler || scopeHandler)(target);
-    }, !!scopeHandler || !tab?.id);
+        if (target) await handler(target);
+    }, true);
 }
 
 /**
