@@ -17,11 +17,8 @@
  * tMenu exists precisely because of that gap and cannot help here — Chrome, not this extension,
  * consumes these strings. Do not "fix" this.
  */
-import { startRefreshForTab, pauseRefreshForTab, resumeRefreshForTab, stopRefreshForTab } from './messageHandler.js';
-import { getTabState } from './state.js';
+import { toggleRefreshForTab, togglePauseForTab } from './messageHandler.js';
 import { isRefreshableUrl } from './scheduler.js';
-import { ensureGlobalSettingsLoaded } from './settings.js';
-import { resolveStartInterval } from './startInterval.js';
 import { bulkToggleWindow, bulkToggleGroup } from './bulkActions.js';
 
 /** Start the tab's timer, or stop it if one is already running. */
@@ -34,60 +31,13 @@ const BULK_TOGGLE_WINDOW = 'bulk-toggle-window';
 const BULK_TOGGLE_GROUP = 'bulk-toggle-group';
 
 /**
- * Toggle a tab's refresh timer on or off.
- *
- * A paused tab still counts as active, so this stops it — "toggle refresh" means the timer exists or
- * it does not. Starting reads the interval from resolveStartInterval's ladder, because a shortcut has
- * no UI to read one from and a stopped tab was reset to `interval: null`. Modes are deliberately
- * omitted so startRefreshForTab carries forward the tab's preserved refresh/jitter/recover modes.
- * @param {chrome.tabs.Tab} tab - The resolved target tab; only the start branch requires a refreshable URL.
- * @returns {Promise<void>}
- */
-async function toggleRefresh(tab) {
-    const settings = await getTabState(tab.id);
-    if (settings && settings.isActive) {
-        // Stopping needs neither a refreshable URL nor loaded settings — a running timer must always be
-        // stoppable by shortcut, including on a tab that has since navigated to chrome://.
-        await stopRefreshForTab(tab.id);
-        return;
-    }
-    // Starting requires a refreshable page AND loaded settings (defaultSoundEnabled + the global jitter
-    // pair are read while arming). Bail quietly rather than arm a tab from seed defaults.
-    if (!isRefreshableUrl(tab.url)) return;
-    if (!(await ensureGlobalSettingsLoaded('commands'))) return;
-    const interval = await resolveStartInterval(tab.id);
-    await startRefreshForTab(tab.id, { interval, isCustom: false });
-}
-
-/**
- * Pause a running timer or resume a paused one. No-op on an idle tab — there is nothing to pause,
- * and starting one here would surprise a user who pressed "pause".
- * @param {chrome.tabs.Tab} tab - The resolved target tab; only the resume branch requires a refreshable URL.
- * @returns {Promise<void>}
- */
-async function togglePause(tab) {
-    const settings = await getTabState(tab.id);
-    if (settings && settings.isActive && settings.isPaused) {
-        // Resuming re-arms the alarm, which will RELOAD the page — so it needs BOTH a refreshable URL
-        // and loaded settings. A tab paused on https then navigated to chrome:// must not resume into
-        // auto-reloading a chrome:// page (start is guarded the same way; only stop/pause are not).
-        if (!isRefreshableUrl(tab.url)) return;
-        if (!(await ensureGlobalSettingsLoaded('commands'))) return;
-        await resumeRefreshForTab(tab.id);
-    } else if (settings && settings.isActive) {
-        // Pausing only clears the alarm, so it needs neither loaded settings nor a refreshable URL.
-        await pauseRefreshForTab(tab.id);
-    }
-}
-
-/**
  * Tab-scoped commands: they act on the active tab; only the start/resume branch requires a refreshable
  * http(s) page and loaded settings, so stopping and pausing work regardless of URL or a degraded read.
  * @type {Record<string, (tab: chrome.tabs.Tab) => Promise<void>>}
  */
 const TAB_COMMAND_HANDLERS = {
-    [TOGGLE_REFRESH]: toggleRefresh,
-    [TOGGLE_PAUSE]: togglePause
+    [TOGGLE_REFRESH]: tab => toggleRefreshForTab(tab.id, isRefreshableUrl(tab.url)),
+    [TOGGLE_PAUSE]: tab => togglePauseForTab(tab.id, isRefreshableUrl(tab.url))
 };
 
 /**

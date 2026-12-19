@@ -155,6 +155,31 @@ const eq = (a, b, m) => (a === b ? ok(`${m} -> ${JSON.stringify(a)}`) : fail(`${
     eq((await state.getTabState(3)).isActive, undefined, 'a tab in another group is untouched');
 }
 
+// The choice of action and the affected tab set must come from the same query.
+{
+    reset();
+    tabs = { 1: { id: 1, url: 'https://a.com', windowId: 1, groupId: 5 } };
+    const query = chrome.tabs.query;
+    let queries = 0;
+    chrome.tabs.query = async (q) => { queries++; return query(q); };
+    try {
+        const [start, stop] = await Promise.all([
+            send({ action: 'bulkToggleGroup', groupId: 5 }),
+            send({ action: 'bulkToggleGroup', groupId: 5 })
+        ]);
+        eq(start.result.started, 1, 'first group toggle starts the tab');
+        eq(stop.result.stopped, 1, 'second group toggle stops the tab');
+        eq(queries, 2, 'one tab query per group toggle');
+        await Promise.all([
+            send({ action: 'bulkStartWindow', windowId: 1 }),
+            send({ action: 'bulkStopWindow', windowId: 1 })
+        ]);
+        eq((await state.getTabState(1)).isActive, false, 'a stop requested during bulk start wins');
+    } finally {
+        chrome.tabs.query = query;
+    }
+}
+
 // Two overlapping bulk starts on DISJOINT windows cannot jointly bust the global ceiling
 {
     reset();

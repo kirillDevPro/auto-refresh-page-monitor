@@ -110,6 +110,23 @@ const dispatch = (cmd, tab) => capturedCommandListener(cmd, tab);
     eq((await state.getTabState(13)).isPaused, false, 'toggle-pause again resumes it');
 }
 
+// Concurrent shortcuts must choose their action using the state left by the preceding command.
+{
+    const tab = { id: 40, url: 'https://example.com', active: true, windowId: 1, groupId: 7 };
+    tabs = { 40: tab };
+    await Promise.all([dispatch('toggle-refresh', tab), dispatch('toggle-refresh', tab)]);
+    eq((await state.getTabState(40)).isActive, false, 'two rapid toggles leave the timer stopped');
+    await msg.startRefreshForTab(40, { interval: 120 });
+    await Promise.all([dispatch('toggle-pause', tab), dispatch('toggle-pause', tab)]);
+    eq((await state.getTabState(40)).isPaused, false, 'two rapid pause toggles resume the timer');
+    await msg.stopRefreshForTab(40);
+    for (const command of ['bulk-toggle-window', 'bulk-toggle-group']) {
+        await Promise.all([dispatch(command, tab), dispatch(command, tab)]);
+        eq((await state.getTabState(40)).isActive, false, command + ' rapid pair returns to idle');
+        await msg.stopRefreshForTab(40);
+    }
+}
+
 // non-refreshable active tab: TAB command ignored, no throw
 {
     tabs = { 14: { id: 14, url: 'chrome://settings', active: true, windowId: 1 } }; store = {};

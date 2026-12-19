@@ -40,20 +40,9 @@ const BULK_TOGGLE_GROUP = 'bulkToggleGroup';
  */
 export const BULK_ACTIONS = new Set([BULK_START_WINDOW, BULK_STOP_WINDOW, BULK_START_GROUP, BULK_STOP_GROUP, BULK_TOGGLE_GROUP]);
 
-/**
- * Serializes bulk-START admission (the capacity count + the arming loop) so overlapping starts cannot
- * each observe the same free capacity and both fill it, busting MAX_ACTIVE_REFRESH_TABS.
- *
- * The service worker is single-threaded but interleaves at every await, so two bulk starts — a shortcut
- * toggling one window while the popup starts another, or two windows — would otherwise race between
- * countActiveRefreshTimers() and arming, each seeing the pre-fill count and each arming up to the
- * ceiling (a full 2x breach). A module-level promise chain (the pattern StatisticsCollector uses for
- * its writes) makes each start wait for the previous to finish counting + arming, so the second sees
- * the first's alarms. STOP is never serialized — it only reduces load. The chain is reset to a resolved
- * promise after each run so one throw cannot wedge it.
- * @type {Promise<unknown>}
- */
-let startAdmissionChain = Promise.resolve();
+// Serialize the decision and the whole batch. Starts share a global alarm
+// budget. A second toggle or explicit stop must see the preceding batch finish.
+let bulkQueue = Promise.resolve();
 
 /**
  * Count the refresh timers currently armed, across all tabs.
@@ -100,26 +89,9 @@ async function isTabRunning(tabId) {
 }
 
 /**
- * Serialize a bulk-start request behind earlier admission runs.
- *
- * The chained operation delegates the capacity count and sequential arming to
- * admitAndArmEligibleTabs, and a rejected run does not wedge later requests.
- * @param {chrome.tabs.Tab[]} eligible - Refreshable http(s) tabs in scope.
- * @param {number} interval - The one interval to arm every started tab with.
- * @returns {Promise<{started: number, failed: number, capped: number}>}
- */
-async function startEligibleTabs(eligible, interval) {
-    // Run the count+arm critical section one-at-a-time against every other bulk start (see
-    // startAdmissionChain), so two overlapping starts cannot both spend the same ceiling capacity.
-    const run = startAdmissionChain.then(() => admitAndArmEligibleTabs(eligible, interval));
-    startAdmissionChain = run.catch(() => {});
-    return run;
-}
-
-/**
  * The serialized critical section of a bulk start: count the live timers, take only the remaining
  * global capacity (already-running tabs never draw capacity, so repeating the action keeps making
- * progress), and arm sequentially. Only ever runs one-at-a-time via startEligibleTabs's chain.
+ * progress), and arm sequentially. Only ever runs one-at-a-time via the bulk queue.
  * @param {chrome.tabs.Tab[]} eligible - Refreshable http(s) tabs in scope.
  * @param {number} interval - The one interval to arm every started tab with.
  * @returns {Promise<{started: number, failed: number, capped: number}>}
@@ -206,75 +178,6 @@ function partitionEligible(tabs) {
 }
 
 /**
- * Start auto-refresh on every refreshable tab of a window.
- * @param {number} requestedWindowId - The requested window id; resolved when omitted or invalid.
- * @returns {Promise<{scope: string, started: number, skipped: number, failed: number, capped: number, total: number}>}
- */
-async function bulkStartWindow(requestedWindowId) {
-    if (!(await ensureGlobalSettingsLoaded('bulkActions'))) return { scope: 'window', started: 0, skipped: 0, failed: 0, capped: 0, total: 0 };
-    const windowId = await resolveWindowId(requestedWindowId);
-    if (windowId === null) return { scope: 'window', started: 0, skipped: 0, failed: 0, capped: 0, total: 0 };
-    const tabs = await chrome.tabs.query({ windowId });
-    const { eligible, skipped, total } = partitionEligible(tabs);
-    const interval = await resolveStartInterval(null);
-    const { started, failed, capped } = await startEligibleTabs(eligible, interval);
-    return { scope: 'window', started, skipped, failed, capped, total };
-}
-
-/**
- * Stop auto-refresh on every active tab of a window, regardless of its current URL.
- * @param {number} requestedWindowId - The requested window id; resolved when omitted or invalid.
- * @returns {Promise<{scope: string, stopped: number, failed: number, total: number}>}
- */
-async function bulkStopWindow(requestedWindowId) {
-    const windowId = await resolveWindowId(requestedWindowId);
-    if (windowId === null) return { scope: 'window', stopped: 0, failed: 0, total: 0 };
-    const tabs = await chrome.tabs.query({ windowId });
-    // Stop considers EVERY scoped tab, not just refreshable ones: a running timer on a tab that
-    // navigated to chrome:// must still be stopped.
-    const { stopped, failed } = await stopTabs(tabs);
-    return { scope: 'window', stopped, failed, total: tabs.length };
-}
-
-/**
- * Start auto-refresh on every refreshable tab of a tab group.
- *
- * groupId is read natively from chrome.tabs.query under the already-granted "tabs" permission; the
- * tabGroups permission is deliberately NOT requested (it carries an install-time warning that would
- * disable the published extension for existing users). Guards BEFORE querying: a negative groupId is
- * TAB_GROUP_ID_NONE, and chrome.tabs.query({groupId: -1}) would match every ungrouped tab in every
- * window — applying to that is the catastrophe this guard exists to prevent.
- * @param {number} groupId - The active tab's group id.
- * @returns {Promise<object>} A window-shaped result, or {ineligible:true} when the tab is ungrouped.
- */
-async function bulkStartGroup(groupId) {
-    if (!isRealGroupId(groupId)) {
-        return { scope: 'group', ineligible: true };
-    }
-    if (!(await ensureGlobalSettingsLoaded('bulkActions'))) return { scope: 'group', started: 0, skipped: 0, failed: 0, capped: 0, total: 0 };
-    const tabs = await chrome.tabs.query({ groupId });
-    const { eligible, skipped, total } = partitionEligible(tabs);
-    const interval = await resolveStartInterval(null);
-    const { started, failed, capped } = await startEligibleTabs(eligible, interval);
-    return { scope: 'group', started, skipped, failed, capped, total };
-}
-
-/**
- * Stop auto-refresh on every active tab of a tab group, regardless of its current URL.
- * @param {number} groupId - The active tab's group id.
- * @returns {Promise<object>} A window-shaped result, or {ineligible:true} when the tab is ungrouped.
- */
-async function bulkStopGroup(groupId) {
-    if (!isRealGroupId(groupId)) {
-        return { scope: 'group', ineligible: true };
-    }
-    const tabs = await chrome.tabs.query({ groupId });
-    // Stop considers every scoped tab regardless of URL (see bulkStopWindow).
-    const { stopped, failed } = await stopTabs(tabs);
-    return { scope: 'group', stopped, failed, total: tabs.length };
-}
-
-/**
  * Decide whether a bulk toggle over a tab set should start or stop: stop if any scoped tab is active,
  * otherwise start. Considers every scoped tab regardless of URL, including paused tabs.
  * @param {chrome.tabs.Tab[]} tabs - All scoped tabs.
@@ -294,43 +197,58 @@ async function anyActive(tabs) {
 }
 
 /**
- * Toggle auto-refresh across a window. Stops all if any scoped tab is active, else starts all.
- * Returns the same result shape as the explicit start/stop actions.
- * @param {number} windowId - The window to toggle (the active tab's window).
- * @returns {Promise<object>}
+ * Query a scope once. The same set of tabs decides a toggle and receives
+ * the operation. Explicit stops and the stop half of a toggle are uncapped
+ * and remain available even when settings cannot be read.
+ * @param {'window'|'group'} scope
+ * @param {number} id
+ * @param {'start'|'stop'|'toggle'} action
+ * @returns {Promise<object>} Summary for the requesting UI.
  */
-export async function bulkToggleWindow(windowId) {
-    const resolved = await resolveWindowId(windowId);
-    if (resolved === null) return { scope: 'window', started: 0, skipped: 0, failed: 0, capped: 0, total: 0 };
-    const tabs = await chrome.tabs.query({ windowId: resolved });
-    return (await anyActive(tabs)) ? bulkStopWindow(resolved) : bulkStartWindow(resolved);
-}
-
-/**
- * Toggle auto-refresh across the active tab's group.
- * @param {number} groupId - The active tab's group id.
- * @returns {Promise<object>}
- */
-export async function bulkToggleGroup(groupId) {
-    if (!isRealGroupId(groupId)) {
-        return { scope: 'group', ineligible: true };
+async function applyBulkAction(scope, id, action) {
+    const empty = { scope, started: 0, skipped: 0, failed: 0, capped: 0, total: 0 };
+    if (scope === 'group') {
+        // Querying group -1 would target every ungrouped tab in every window.
+        if (!isRealGroupId(id)) return { scope, ineligible: true };
+    } else {
+        id = await resolveWindowId(id);
+        if (id === null) return action === 'stop' ? { scope, stopped: 0, failed: 0, total: 0 } : empty;
     }
-    const tabs = await chrome.tabs.query({ groupId });
-    return (await anyActive(tabs)) ? bulkStopGroup(groupId) : bulkStartGroup(groupId);
+    const tabs = await chrome.tabs.query(scope === 'group' ? { groupId: id } : { windowId: id });
+    if (action === 'stop' || (action === 'toggle' && await anyActive(tabs))) {
+        return { scope, ...await stopTabs(tabs), total: tabs.length };
+    }
+    if (!await ensureGlobalSettingsLoaded('bulkActions')) return empty;
+    const { eligible, skipped, total } = partitionEligible(tabs);
+    const interval = await resolveStartInterval(null);
+    const result = await admitAndArmEligibleTabs(eligible, interval);
+    return { scope, ...result, skipped, total };
 }
 
-/**
- * Dispatch a bulk message to the matching action. Called from the injected branch in
- * setupMessageHandler; window fallback resolution is handled by the window-scoped operations.
- * @param {object} request - { action, windowId?, groupId? }.
- * @returns {Promise<object|null>} The bulk result object, or null for an unknown action.
- */
+/** A rejected query or start must not block later actions. */
+function queueBulkAction(scope, id, action) {
+    const result = bulkQueue.then(() => applyBulkAction(scope, id, action));
+    bulkQueue = result.catch(() => {});
+    return result;
+}
+
+/** Toggle every tab in the current window, including paused timers. */
+export function bulkToggleWindow(windowId) {
+    return queueBulkAction('window', windowId, 'toggle');
+}
+
+/** Toggle the active tab's group, or do nothing for an ungrouped tab. */
+export function bulkToggleGroup(groupId) {
+    return queueBulkAction('group', groupId, 'toggle');
+}
+
+/** Dispatch a window or group action from the popup. */
 export async function handleBulkMessage(request) {
     switch (request.action) {
-        case BULK_START_WINDOW: return bulkStartWindow(request.windowId);
-        case BULK_STOP_WINDOW: return bulkStopWindow(request.windowId);
-        case BULK_START_GROUP: return bulkStartGroup(request.groupId);
-        case BULK_STOP_GROUP: return bulkStopGroup(request.groupId);
+        case BULK_START_WINDOW: return queueBulkAction('window', request.windowId, 'start');
+        case BULK_STOP_WINDOW: return queueBulkAction('window', request.windowId, 'stop');
+        case BULK_START_GROUP: return queueBulkAction('group', request.groupId, 'start');
+        case BULK_STOP_GROUP: return queueBulkAction('group', request.groupId, 'stop');
         case BULK_TOGGLE_GROUP: return bulkToggleGroup(request.groupId);
         default: return null;
     }

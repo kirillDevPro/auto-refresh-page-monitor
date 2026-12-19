@@ -12,7 +12,7 @@
  * honor the in-extension language override; the menu is rebuilt when that language changes. The whole
  * module no-ops if chrome.contextMenus is unavailable.
  */
-import { startRefreshForTab, pauseRefreshForTab, resumeRefreshForTab, stopRefreshForTab } from './messageHandler.js';
+import { startRefreshForTab, togglePauseForTab, stopRefreshForTab } from './messageHandler.js';
 import { getTabState } from './state.js';
 import { isRefreshableUrl } from './scheduler.js';
 import { getGlobalAppSettings, isGlobalSettingsLoaded, loadGlobalSettings } from './settings.js';
@@ -178,9 +178,7 @@ async function handleClick(info, tab) {
         if (id === STOP_ID) {
             await stopRefreshForTab(tab.id);
         } else if (id === PAUSE_ID) {
-            const settings = await getTabState(tab.id);
-            if (settings && settings.isActive && settings.isPaused) await resumeRefreshForTab(tab.id);
-            else if (settings && settings.isActive) await pauseRefreshForTab(tab.id);
+            await togglePauseForTab(tab.id, true);
         } else if (typeof id === 'string' && id.startsWith(PRESET_PREFIX)) {
             const value = parseInt(id.slice(PRESET_PREFIX.length), 10);
             if (Number.isFinite(value) && value > 0) {

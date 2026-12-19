@@ -5,13 +5,13 @@
  * actions, or per-tab refresh controls. Dependencies are injected by setupMessageHandler to avoid
  * circular imports.
  */
-import { getGlobalAppSettings, updateGlobalAppSettings, sanitizeJitterPercent } from './settings.js';
+import { getGlobalAppSettings, updateGlobalAppSettings, sanitizeJitterPercent, ensureGlobalSettingsLoaded } from './settings.js';
 import { getTabState, updateTabStorageAndState, getRemainingTimeForAlarm, serializeTabUpdates } from './state.js';
 import { updateIcon, markTabAsClosed, isTabClosed } from './iconController.js';
 import { STORAGE_QUOTA_BYTES, tabAlarmName, MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS } from './constants.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { isTabNotFoundError } from './actionUtils.js';
-import { recordLastUsedInterval } from './startInterval.js';
+import { recordLastUsedInterval, resolveStartInterval } from './startInterval.js';
 import { cancelPendingReload } from './inFlightTabs.js';
 
 let reapplyScheduledRefreshesToAllTabsFunc;
@@ -127,12 +127,13 @@ export function setupMessageHandler(dependencies) {
  *   comes from opts. A positive per-item percent is retained only with jitterMode 'on'.
  * @returns {Promise<{ok: boolean, error?: string, settings?: object, remainingTimeForPopup?: number}>}
  */
-export const startRefreshForTab = serializeTabUpdates(async (tabId, opts = {}) => {
+async function startTimer(tabId, opts = {}) {
     if (isTabClosed(tabId)) return { ok: false, error: 'Tab is closed' };
     const interval = sanitizeInterval(opts.interval);
     if (interval === null) {
         return { ok: false, error: 'Invalid interval' };
     }
+    if (!await ensureGlobalSettingsLoaded('start')) return { ok: false, error: 'Settings unavailable' };
     // Every explicit start funnels through here, so this is where rung 2 of resolveStartInterval's
     // ladder gets populated for later shortcut/bulk starts. Advisory and fire-and-forget: it must
     // never fail the start. Recorded only for a sanitized interval, so a rejected value cannot
@@ -196,7 +197,7 @@ export const startRefreshForTab = serializeTabUpdates(async (tabId, opts = {}) =
     }
 
     return { ok: true, settings: tabSettings, remainingTimeForPopup };
-});
+}
 
 /**
  * Pause a tab's active refresh: snapshot the remaining time, clear the alarm, and set the paused icon.
@@ -205,7 +206,7 @@ export const startRefreshForTab = serializeTabUpdates(async (tabId, opts = {}) =
  * @returns {Promise<{ok: boolean, settings?: object, remainingTimeForPopup?: number}>} ok=false when
  *   the tab is not active or is already paused.
  */
-export const pauseRefreshForTab = serializeTabUpdates(async (tabId) => {
+async function pauseTimer(tabId) {
     const tabSettings = await getTabState(tabId);
     if (!(tabSettings.isActive && !tabSettings.isPaused)) {
         return { ok: false };
@@ -223,7 +224,7 @@ export const pauseRefreshForTab = serializeTabUpdates(async (tabId) => {
         logActivityFunc(tabId, `Timer paused (${remainingTimeForPopup}s remaining)`);
     }
     return { ok: true, settings: tabSettings, remainingTimeForPopup };
-});
+}
 
 /**
  * Resume a paused tab's refresh, re-arming the alarm for the time that remained at pause.
@@ -232,11 +233,12 @@ export const pauseRefreshForTab = serializeTabUpdates(async (tabId) => {
  * @returns {Promise<{ok: boolean, settings?: object, remainingTimeForPopup?: number}>} ok=false when
  *   the tab is not active or not paused.
  */
-export const resumeRefreshForTab = serializeTabUpdates(async (tabId) => {
+async function resumeTimer(tabId) {
     const tabSettings = await getTabState(tabId);
     if (!(tabSettings.isActive && tabSettings.isPaused)) {
         return { ok: false };
     }
+    if (!await ensureGlobalSettingsLoaded('resume')) return { ok: false, error: 'Settings unavailable' };
     tabSettings.isPaused = false;
     const resumeDelaySeconds = tabSettings.remainingTimeOnPause !== undefined ?
         tabSettings.remainingTimeOnPause :
@@ -251,7 +253,7 @@ export const resumeRefreshForTab = serializeTabUpdates(async (tabId) => {
         logActivityFunc(tabId, `Timer resumed (Interval: ${tabSettings.interval}s)`);
     }
     return { ok: true, settings: tabSettings, remainingTimeForPopup };
-});
+}
 
 /**
  * Stop a tab's refresh and reset it to idle, preserving the per-tab sound/refresh/jitter/recover
@@ -259,7 +261,7 @@ export const resumeRefreshForTab = serializeTabUpdates(async (tabId) => {
  * @param {number} tabId - Target tab id.
  * @returns {Promise<{settings: object}>} the reset idle state.
  */
-export const stopRefreshForTab = serializeTabUpdates(async (tabId) => {
+async function stopTimer(tabId) {
     if (isTabClosed(tabId)) return { settings: {} };
     let tabSettings = await getTabState(tabId);
     // Clear the canonical alarm unconditionally, even if the state is only partially initialized
@@ -279,6 +281,28 @@ export const stopRefreshForTab = serializeTabUpdates(async (tabId) => {
         logActivityFunc(tabId, 'Timer stopped');
     }
     return { settings: tabSettings };
+}
+
+// Public controls share the tab queue. Toggles choose and run the underlying
+// operation in one turn, so consecutive keypresses observe each other's result.
+export const startRefreshForTab = serializeTabUpdates(startTimer);
+export const pauseRefreshForTab = serializeTabUpdates(pauseTimer);
+export const resumeRefreshForTab = serializeTabUpdates(resumeTimer);
+export const stopRefreshForTab = serializeTabUpdates(stopTimer);
+
+/** Stop any active timer, or start a refreshable tab at its preferred interval. */
+export const toggleRefreshForTab = serializeTabUpdates(async (tabId, canArm) => {
+    const settings = await getTabState(tabId);
+    if (settings.isActive) return stopTimer(tabId);
+    if (canArm) return startTimer(tabId, { interval: await resolveStartInterval(tabId), isCustom: false });
+});
+
+/** Toggle a running timer's pause state. Only resuming requires a web page. */
+export const togglePauseForTab = serializeTabUpdates(async (tabId, canArm) => {
+    const settings = await getTabState(tabId);
+    if (!settings.isActive) return;
+    if (!settings.isPaused) return pauseTimer(tabId);
+    if (canArm) return resumeTimer(tabId);
 });
 
 /**
