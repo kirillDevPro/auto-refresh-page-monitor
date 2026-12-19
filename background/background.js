@@ -150,11 +150,7 @@ initializeTabLifecycleHandlers({
     applyScheduledRefreshIfNeeded
 });
 
-// Initialize scheduler with its dependencies
-initializeScheduler({
-    logActivity,
-    statisticsCollector
-});
+initializeScheduler({ logActivity });
 
 // Register the right-click context menu (start/control auto-refresh on the current tab). Registers its
 // listeners synchronously and reuses the shared start/pause/resume/stop helpers from messageHandler.

@@ -6,30 +6,28 @@
  * http(s) URLs (`isRefreshableUrl`) and to tabs whose live URL still matches at least
  * one enabled rule (`urlMatchesAnyEnabledSchedule`), so an armed alarm can't keep
  * reloading a page the tab has drifted to. Also re-arms surviving/lost alarms on a
- * service-worker cold start (`reapplyTimersOnStartup`). Dependencies (activity log,
- * statistics collector) are injected via `initializeScheduler` to avoid circular imports.
+ * service-worker cold start (`reapplyTimersOnStartup`).
  */
 import { getGlobalAppSettings, loadGlobalSettings, resolveJitterPercent, sanitizeJitterPercent } from './settings.js';
 import { getTabState, updateTabStorageAndState } from './state.js';
-import { updateIcon } from './iconController.js';
+import { updateIcon, ensureBadgeTimer } from './iconController.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
 
-// Injected dependencies set by initializeScheduler.
+// Rule objects belong to an immutable settings snapshot. Replacing it lets
+// the corresponding parsed patterns be collected without an eviction timer.
+const patterns = new WeakMap();
 let logActivityFunc;
-let statisticsCollectorInstance;
 
 /**
  * Wire injected dependencies into the scheduler (avoids circular imports).
  * @param {object} dependencies
  * @param {function(number, string):void} dependencies.logActivity - activity-log writer
- * @param {object} dependencies.statisticsCollector - statistics collector singleton
  * @returns {void}
  */
 export function initializeScheduler(dependencies) {
     logActivityFunc = dependencies.logActivity;
-    statisticsCollectorInstance = dependencies.statisticsCollector;
 }
 
 /**
@@ -53,14 +51,12 @@ export function isRefreshableUrl(url) {
  * @returns {Promise<void>}
  */
 export async function applyScheduledRefreshIfNeeded(tabId, url) {
-    const currentGlobalSettings = getGlobalAppSettings();
-    if (!currentGlobalSettings.scheduledRefreshes || currentGlobalSettings.scheduledRefreshes.length === 0) return;
-
     const currentTabSettings = await getTabState(tabId);
     if (currentTabSettings.isActive && !currentTabSettings.isScheduled) {
         return;
     }
 
+    const currentGlobalSettings = getGlobalAppSettings();
     const schedule = findMatchingSchedule(url, currentGlobalSettings.scheduledRefreshes);
     if (schedule) {
         const alarmName = tabAlarmName(tabId);
@@ -76,20 +72,34 @@ export async function applyScheduledRefreshIfNeeded(tabId, url) {
         // false -> re-activation on every navigation).
         const safeInterval = clampInterval(schedule.interval);
 
-        // Check if settings already match - but still need to restore alarm after extension restart
-        if (currentTabSettings.isActive && currentTabSettings.isScheduled && currentTabSettings.interval === safeInterval) {
+        const ruleSettings = {
+            interval: safeInterval,
+            refreshMode: scheduleMode,
+            jitterMode: scheduleJitterMode,
+            jitterPercent: scheduleJitterPercent,
+            recoverMode: scheduleRecoverMode
+        };
+        if (currentTabSettings.isActive && currentTabSettings.isScheduled) {
+            const changed = Object.keys(ruleSettings).some(key => currentTabSettings[key] !== ruleSettings[key]);
+            const next = { ...currentTabSettings, ...ruleSettings };
+            const existingAlarm = await chrome.alarms.get(alarmName);
+            // A settings save or worker restart must never count as a user resume.
+            if (currentTabSettings.isPaused) {
+                if (existingAlarm) await clearTabAlarms(tabId, currentTabSettings.alarmName);
+                if (changed) {
+                    if (currentTabSettings.interval !== safeInterval) {
+                        next.remainingTimeOnPause = Math.min(next.remainingTimeOnPause ?? safeInterval, safeInterval);
+                    }
+                    await updateTabStorageAndState(tabId, next);
+                    await updateIcon(tabId, 'paused', safeInterval);
+                }
+                return;
+            }
             // Detect a jitter change BEFORE overwriting state: a jitter mode/strength edit that
             // keeps the same interval (e.g. a range widened around the same midpoint) changes the
             // alarm TYPE (periodic<->one-shot), so the existing alarm must be replaced, not kept.
             const jitterChanged = currentTabSettings.jitterMode !== scheduleJitterMode
                 || (currentTabSettings.jitterPercent || 0) !== scheduleJitterPercent;
-            // Keep the active tab's refresh/jitter/recover mode in sync if the rule was edited
-            currentTabSettings.refreshMode = scheduleMode;
-            currentTabSettings.jitterMode = scheduleJitterMode;
-            currentTabSettings.jitterPercent = scheduleJitterPercent;
-            currentTabSettings.recoverMode = scheduleRecoverMode;
-            // Settings match, but alarm might be lost after restart - check and restore if needed
-            const existingAlarm = await chrome.alarms.get(alarmName);
             // The stored rule fields can be unchanged while the EFFECTIVE jitter flipped — e.g. an
             // inherited 'default' rule after the global jitter toggle is switched. That changes the
             // alarm TYPE (a scheduleAlarm is periodic only for >=60s WITHOUT jitter; otherwise
@@ -99,31 +109,26 @@ export async function applyScheduledRefreshIfNeeded(tabId, url) {
             const desiredPeriodic = safeInterval >= 60 && desiredJitterPercent === 0;
             const existingPeriodic = !!(existingAlarm && existingAlarm.periodInMinutes !== undefined);
             const alarmTypeStale = existingAlarm && existingPeriodic !== desiredPeriodic;
-            if (existingAlarm && !jitterChanged && !alarmTypeStale) {
-                // Alarm exists, interval matches, jitter effect unchanged; persist any non-alarm mode
-                // change (also refreshes the badge) and return without rescheduling.
-                await updateTabStorageAndState(tabId, currentTabSettings);
+            if (existingAlarm && currentTabSettings.interval === safeInterval && !jitterChanged && !alarmTypeStale) {
+                if (changed) await updateTabStorageAndState(tabId, next);
+                else await ensureBadgeTimer(tabId, currentTabSettings, existingAlarm);
                 return;
             }
-            // Alarm lost after restart, OR the jitter type/strength changed - (re)schedule it.
+            // Restore lost alarms or apply a changed interval or jitter setting.
             await scheduleTabRefresh(alarmName, safeInterval, scheduleJitterMode, { jitterPercent: scheduleJitterPercent });
-            await updateTabStorageAndState(tabId, currentTabSettings);
-            await updateIcon(tabId, 'active', currentTabSettings.interval);
+            await updateTabStorageAndState(tabId, next);
+            await updateIcon(tabId, 'active', safeInterval);
             if (logActivityFunc) logActivityFunc(tabId, `Restored scheduled refresh for ${url} (Interval: ${safeInterval}s)`);
             return;
         }
 
         const newSettings = {
-            interval: safeInterval,
+            ...ruleSettings,
             isActive: true,
             isPaused: false,
             isCustom: false,
             isScheduled: true,
             soundEnabled: currentGlobalSettings.defaultSoundEnabled || false,
-            refreshMode: scheduleMode,
-            jitterMode: scheduleJitterMode,
-            jitterPercent: scheduleJitterPercent,
-            recoverMode: scheduleRecoverMode,
             refreshCount: currentTabSettings.refreshCount || 0,
             alarmName: alarmName
         };
@@ -179,7 +184,11 @@ function findMatchingSchedule(url, schedules) {
     } catch {
         return;
     }
-    return schedules.find(rule => rule?.enabled && matchesSchedulePattern(href, readSchedulePattern(rule.url)));
+    return schedules.find(rule => {
+        if (!rule?.enabled) return false;
+        if (!patterns.has(rule)) patterns.set(rule, readSchedulePattern(rule.url));
+        return matchesSchedulePattern(href, patterns.get(rule));
+    });
 }
 
 /**

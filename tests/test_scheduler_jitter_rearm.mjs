@@ -65,7 +65,7 @@ const scheduler = await import('../background/scheduler.js');
 const { tabAlarmName } = await import('../background/constants.js');
 
 state.initializeStateManagement({ updateIconBadge: async () => {} });
-scheduler.initializeScheduler({ logActivity: () => {}, statisticsCollector: null });
+scheduler.initializeScheduler({ logActivity: () => {} });
 
 const RULE = { url: 'https://sched.com', enabled: true, interval: 300, refreshMode: 'default', jitterMode: 'default', recoverMode: 'default' };
 // Set the full settings object each time so the rule survives a jitter-flag toggle regardless of merge semantics.

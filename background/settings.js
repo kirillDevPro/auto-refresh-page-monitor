@@ -60,6 +60,8 @@ function pickKeys(obj, keys) {
 
 // Stores the global application settings (merged sync prefs + local rule lists)
 let globalAppSettings = makeDefaultGlobalSettings();
+let snapshotSource;
+let settingsSnapshot;
 // true after the first successful load. Consumers (tabLifecycle) need it to tell whether
 // the in-memory state has warmed up after a SW cold start (onChanged stays silent without a write).
 let settingsLoaded = false;
@@ -137,7 +139,7 @@ export async function loadGlobalSettings() {
             await chrome.storage.local.set({ globalLists: pickKeys(globalAppSettings, LOCAL_KEYS) });
         }
         settingsLoaded = true;
-        console.log("Global settings loaded/initialized in background/settings.js:", globalAppSettings);
+        console.log("Global settings loaded");
     } catch (error) {
         console.error("Error loading global settings:", error);
         // Fallback to defaults on a degraded read. Although smart pause now defaults ON for everyone,
@@ -152,12 +154,19 @@ export async function loadGlobalSettings() {
 }
 
 /**
- * Return a deep copy of the current in-memory global settings.
- * Cloned via JSON so callers can mutate the result without affecting module state.
- * @returns {object} a deep copy of globalAppSettings
+ * Share a read-only snapshot across tabs. Writers replace globalAppSettings
+ * when preferences or rule lists change. Freeze nested rules as well so a
+ * caller cannot silently change the rules cached for the next tab.
+ * @returns {object} Immutable snapshot of globalAppSettings.
  */
 export function getGlobalAppSettings() {
-    return JSON.parse(JSON.stringify(globalAppSettings));
+    if (snapshotSource !== globalAppSettings) {
+        settingsSnapshot = JSON.parse(JSON.stringify(globalAppSettings), (_, value) =>
+            value && typeof value === 'object' ? Object.freeze(value) : value
+        );
+        snapshotSource = globalAppSettings;
+    }
+    return settingsSnapshot;
 }
 
 /**
@@ -249,7 +258,6 @@ export function resolveRecoverMode(itemMode) {
 export function updateGlobalAppSettings(newSettings) {
     if (newSettings) {
         globalAppSettings = { ...globalAppSettings, ...newSettings };
-        console.log("In-memory globalAppSettings updated in background/settings.js:", globalAppSettings);
     }
 }
 

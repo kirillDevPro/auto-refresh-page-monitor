@@ -351,17 +351,9 @@ async function handleAlarm(alarm, opts = {}) {
                 refreshCount: tabSettings.refreshCount
             });
         } else {
-            // This case handles when the timer is no longer active or is paused.
+            // A delivery queued before pause/stop can arrive after the control
+            // completed. Discard its alarm without destroying resumable state.
             await chrome.alarms.clear(alarm.name);
-            if (tabSettings) {
-                tabSettings.isActive = false;
-                tabSettings.isPaused = false;
-                await updateTabStorageAndState(tabId, tabSettings);
-                await updateIcon(tabId, 'idle');
-            } else {
-                // If no settings, still try to cleanup.
-                if (cleanupRefresherFunc) await cleanupRefresherFunc(tabId).catch(() => {});
-            }
         }
     } catch (error) {
         // This outer catch handles errors from chrome.tabs.get, meaning the tab likely closed.
