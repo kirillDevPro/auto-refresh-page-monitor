@@ -164,7 +164,7 @@ function validateScheduleData(data, excludeId) {
         }
         // Two policies, exact-duplicate first (it wins the message regardless of list position):
         //  1. Exact duplicate on the NORMALIZED url (protocol/www/case-insensitive) - existing behavior.
-        //  2. Strict pattern OVERLAP on the RAW url, matching the runtime exact-or-prefix grammar, so a
+        //  2. Check both schemes for bare hosts using the runtime exact-or-prefix grammar, so a
         //     wildcard rule that would refresh the same page(s) as another rule is refused too.
         const normalizedUrl = normalizeUrl(data.url);
         let overlapItem = null;

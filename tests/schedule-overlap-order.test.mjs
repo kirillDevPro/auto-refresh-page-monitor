@@ -2,9 +2,8 @@
  * Regression test for scheduled-refresh overlap detection and newest-first display order.
  *
  * Pins:
- *  1. schedulePatternsOverlap() matches the RUNTIME exact-or-prefix grammar
- *     (background/scheduler.js urlMatchesPattern) on RAW, case-sensitive strings, so it
- *     never flags rules that can never fire on the same URL (protocol / path-case differ).
+ *  1. schedulePatternsOverlap() and the runtime use the same canonical URLs,
+ *     preserving explicit schemes and path case, with optional trailing '*'.
  *  2. normalizeUrl() strips protocol + leading www. and lowercases, preserving a trailing '*'.
  *  3. Source-of-truth wiring in settings.scheduledRefreshes.js: getDisplaySchedules reverses a
  *     COPY (newest-first, no mutation), the local normalizeUrl was decommissioned, and
@@ -16,6 +15,8 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { normalizeUrl, schedulePatternsOverlap, isValidSchedulePattern } from '../settings/scheduleUtils.js';
+import { urlMatchesAnyEnabledSchedule } from '../background/scheduler.js';
+import { updateGlobalAppSettings } from '../background/settings.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 let failures = 0;
@@ -23,7 +24,7 @@ const ok = (m) => console.log(`[OK] ${m}`);
 const fail = (m) => { console.log(`[FAIL] ${m}`); failures++; };
 const eq = (got, want, label) => { if (got === want) ok(label); else fail(`${label}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
 
-// Reference oracle: the exact runtime matcher copied from background/scheduler.js.
+// Reference oracle for already canonical, explicit-scheme patterns.
 const urlMatchesPattern = (url, pattern) => pattern.endsWith('*') ? url.startsWith(pattern.slice(0, -1)) : url === pattern;
 // Brute-force overlap over a URL corpus, to cross-check schedulePatternsOverlap for chosen cases.
 const CORPUS = [
@@ -45,7 +46,7 @@ eq(schedulePatternsOverlap('*', 'https://anything/here'), true, 'bare * overlaps
 eq(schedulePatternsOverlap('https://anything/here', '*'), true, 'bare * overlaps anything (B)');
 eq(schedulePatternsOverlap('https://a.com/foo', 'https://a.com/foo*'), true, 'exact vs its own prefix overlaps');
 eq(schedulePatternsOverlap('https://a.com/bar', 'https://a.com/foo*'), false, 'exact outside prefix does not overlap');
-// runtime is RAW: protocol- and case-sensitive, so these disjoint-at-runtime pairs must NOT block
+// Explicit protocols and path case remain significant.
 eq(schedulePatternsOverlap('http://a.com/x', 'https://a.com/x'), false, 'different protocol => no overlap (raw)');
 eq(schedulePatternsOverlap('https://a.com/Foo*', 'https://a.com/foo/page'), false, 'different path case => no overlap (raw)');
 eq(schedulePatternsOverlap('https://example.com/a', 'http*'), true, 'exact starting with a short prefix overlaps');
@@ -102,6 +103,44 @@ const badPatterns = [
 ];
 for (const u of badPatterns) eq(isValidSchedulePattern(u), false, `rejects: ${JSON.stringify(u)}`);
 eq(isValidSchedulePattern(null), false, 'rejects non-string (null)');
+
+// Test the actual service worker decision, including examples from the options UI.
+const cases = [
+    ['example.com', 'https://example.com/', true],
+    ['example.com', 'http://example.com/', true],
+    ['example.com', 'https://example.com/a', false],
+    ['https://EXAMPLE.com', 'https://example.com/', true],
+    ['http://example.com', 'https://example.com/', false],
+    ['example.com/path*', 'http://example.com/path/page?q=x#y', true],
+    ['example.com/path*', 'https://example.com/path', true],
+    ['example.com/path*', 'https://example.com/Path', false],
+    ['example.com/path*', 'https://www.example.com/path', false],
+    ['example.com*', 'https://example.com/page', true],
+    ['https://example.com*', 'https://example.com.evil.test/page', false],
+    ['https://example.com*', 'https://example.com@evil.test/page', false],
+    ['example.com*', 'https://example.com:8080/page', false],
+    ['example.com:8080/path*', 'https://example.com:8080/path?a', true],
+    ['example.com:443', 'https://example.com/', true],
+    ['example.com:443', 'http://example.com/', false],
+    ['example.com:443', 'http://example.com:443/', true],
+    [IDN_HOST + '/café*', new URL('https://' + IDN_HOST + '/café?a').href, true],
+    ['example.com/?q=$&x#A', 'https://example.com/?q=$&x#A', true],
+    ['example.com/?q=$&x#A', 'https://example.com/?q=$&x#a', false],
+    ['http://[::1]:8080', 'http://[::1]:8080/', true],
+    ['http*', 'https://example.com/page', true]
+];
+for (const [pattern, url, expected] of cases) {
+    updateGlobalAppSettings({ scheduledRefreshes: [{ enabled: true, url: pattern }] });
+    eq(urlMatchesAnyEnabledSchedule(url), expected, `runtime: ${pattern} vs ${url}`);
+    eq(schedulePatternsOverlap(pattern, url), expected, `overlap: ${pattern} vs ${url}`);
+    eq(schedulePatternsOverlap(url, pattern), expected, `reverse overlap: ${url} vs ${pattern}`);
+}
+updateGlobalAppSettings({ scheduledRefreshes: [{ enabled: false, url: 'example.com*' }] });
+eq(isValidSchedulePattern('http*'), false, 'legacy broad prefix stays unavailable to new rules');
+eq(urlMatchesAnyEnabledSchedule('https://example.com/page'), false, 'disabled rule never applies');
+updateGlobalAppSettings({ scheduledRefreshes: [null, { enabled: true, url: 123 }, { enabled: true, url: 'example.com*' }] });
+eq(urlMatchesAnyEnabledSchedule('about:blank'), false, 'non-web pages are never scheduled');
+eq(urlMatchesAnyEnabledSchedule('https://example.com/page'), true, 'bad stored entries cannot block a later valid rule');
 
 // --- 3: source-of-truth wiring in settings.scheduledRefreshes.js ----------
 const src = readFileSync(join(ROOT, 'settings', 'settings.scheduledRefreshes.js'), 'utf8');
