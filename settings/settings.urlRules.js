@@ -1,7 +1,7 @@
 // settings.urlRules.js — Settings page: whitelist/blacklist URL-pattern editor.
 // Wires the "Save URL patterns" button to parse both textareas (one trimmed,
 // non-empty pattern per line) into global settings, then persist and apply them.
-import { getGlobalSettings, setGlobalSettings, saveAndApplyGlobalSettings } from './settings.global.js';
+import { saveAndApplyGlobalSettings } from './settings.global.js';
 import { showToast } from './modal.js';
 import { t } from './chromeI18n.js';
 
@@ -17,21 +17,13 @@ import { t } from './chromeI18n.js';
  */
 export function setupUrlRulesHandlers(saveUrlPatternsButton, whitelistUrlsTextarea, blacklistUrlsTextarea) {
     if (saveUrlPatternsButton && whitelistUrlsTextarea && blacklistUrlsTextarea) {
-        saveUrlPatternsButton.addEventListener('click', () => {
-            // getGlobalSettings() always returns an object (a copy of globalSettings),
-            // so a falsy check is unnecessary.
-            let currentSettings = getGlobalSettings();
-
-            currentSettings.whitelist = whitelistUrlsTextarea.value.split('\n')
-                .map(s => s.trim())
-                .filter(s => s);
-            currentSettings.blacklist = blacklistUrlsTextarea.value.split('\n')
-                .map(s => s.trim())
-                .filter(s => s);
-
-            setGlobalSettings(currentSettings);
-            saveAndApplyGlobalSettings();
-            showToast(t('url_rules_saved'), 'success');
+        saveUrlPatternsButton.addEventListener('click', async () => {
+            const lines = input => input.value.split('\n').map(s => s.trim()).filter(Boolean);
+            const saved = await saveAndApplyGlobalSettings({
+                whitelist: lines(whitelistUrlsTextarea),
+                blacklist: lines(blacklistUrlsTextarea)
+            });
+            if (saved) showToast(t('url_rules_saved'), 'success');
         });
     }
 }

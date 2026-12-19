@@ -10,14 +10,10 @@ import { showToast } from './modal.js';
 import { confirmAndRequestWebNavigation, hasWebNavigationPermission } from './permissions.js';
 
 /**
- * In-memory copy of the merged global settings used by the options page.
- *
- * Small preferences are saved to sync.globalSettings and large rule lists are saved to
- * local.globalLists. Fresh installs default interval jitter and smart pause on, while existing-user
- * migrations in loadGlobalSettings can turn them off when their keys are absent.
- * @type {Object}
+ * Fresh installs use these values. Existing users keep the migration
+ * defaults applied by readAndApplyGlobalSettings.
  */
-export let globalSettings = {
+const DEFAULTS = {
     theme: 'auto', // 'auto' = follow the system theme (default for fresh installs)
     language: null, // Interface language (null = auto-detect)
     defaultSoundEnabled: false,
@@ -29,8 +25,18 @@ export let globalSettings = {
     pauseWhileActiveEnabled: true, // Skip a refresh while the user is active (chrome.idle); on by default for everyone.
     whitelist: [],
     blacklist: [],
-    scheduledRefreshes: [] // This will be managed by scheduledRefreshes.js but initialized here
+    scheduledRefreshes: []
 };
+
+let globalSettings = { ...DEFAULTS };
+let settingsQueue = Promise.resolve();
+
+/** Keep local edits, imports and storage change reloads in invocation order. */
+function enqueueSettings(operation) {
+    const result = settingsQueue.then(operation);
+    settingsQueue = result.catch(() => {});
+    return result;
+}
 
 /**
  * Global settings keys stored in chrome.storage.sync.globalSettings.
@@ -106,12 +112,16 @@ function populateLanguageSelect(languageSelect) {
     }
 }
 
-// --- Load Initial Settings ---
+/** Serialize storage reads with edits so a late read cannot revert a save. */
+export function loadGlobalSettings(...controls) {
+    return enqueueSettings(() => readAndApplyGlobalSettings(...controls));
+}
+
 /**
  * Load globalSettings from hybrid storage and apply it to the General-tab UI.
  * Merges sync.globalSettings (small prefs) with local.globalLists (rule lists),
  * displaying legacy lists while the worker migrates them to local storage.
- * Applies existing-user migrations so jitter and smart pause default on only for fresh
+ * Applies existing-user migrations so jitter defaults on only for fresh
  * installs, theme 'auto' applies only to fresh installs, and auto-recovery stays off unless
  * explicitly enabled. Then
  * reflects every value onto the passed-in DOM controls and invokes the two
@@ -131,7 +141,7 @@ function populateLanguageSelect(languageSelect) {
  * @param {HTMLInputElement|null} [pauseWhileActiveEnabledCheckbox] - Global smart-pause on/off toggle.
  * @returns {Promise<void>}
  */
-export async function loadGlobalSettings(
+async function readAndApplyGlobalSettings(
     themeSelect,
     globalSoundNotificationCheckbox,
     autoRestoreTimersCheckbox,
@@ -150,17 +160,20 @@ export async function loadGlobalSettings(
     // rule lists in local.globalLists (sync is limited to 8KB per item). Merge both parts.
     // Let the worker own migration. Reading the legacy lists here avoids a
     // second writer racing an options save or a concurrent worker bootstrap.
-    const syncData = await chrome.storage.sync.get('globalSettings');
-    const localData = await chrome.storage.local.get('globalLists');
+    const [syncData, localData] = await Promise.all([
+        chrome.storage.sync.get('globalSettings'),
+        chrome.storage.local.get('globalLists')
+    ]);
     const syncPart = syncData.globalSettings || {};
     const listsPart = localData.globalLists || pickKeys(syncPart, LOCAL_KEYS);
     globalSettings = {
-        ...globalSettings,                    // Default structure
+        ...DEFAULTS,
         ...pickKeys(syncPart, SYNC_KEYS),     // Synced prefs
         // Ensure arrays are always arrays even if loaded data is missing them
-        whitelist: listsPart.whitelist || [],
-        blacklist: listsPart.blacklist || [],
-        scheduledRefreshes: listsPart.scheduledRefreshes || []
+        whitelist: Array.isArray(listsPart.whitelist) ? listsPart.whitelist.filter(s => typeof s === 'string') : [],
+        blacklist: Array.isArray(listsPart.blacklist) ? listsPart.blacklist.filter(s => typeof s === 'string') : [],
+        scheduledRefreshes: Array.isArray(listsPart.scheduledRefreshes)
+            ? listsPart.scheduledRefreshes.filter(rule => typeof rule?.url === 'string') : []
     };
 
     // Same rule as background/settings.js: jitter on by default only for fresh installs; existing
@@ -210,8 +223,17 @@ export async function loadGlobalSettings(
             btn.classList.toggle('active', Number(btn.dataset.percent) === jitterPct);
         });
     }
-    if (whitelistUrlsTextarea) whitelistUrlsTextarea.value = (globalSettings.whitelist || []).join('\n');
-    if (blacklistUrlsTextarea) blacklistUrlsTextarea.value = (globalSettings.blacklist || []).join('\n');
+    // A preference change also triggers a reload. Only replace URL drafts
+    // when the corresponding saved list has actually changed.
+    for (const [field, patterns] of [[whitelistUrlsTextarea, globalSettings.whitelist],
+        [blacklistUrlsTextarea, globalSettings.blacklist]]) {
+        if (!field) continue;
+        const text = patterns.join('\n');
+        if (field.defaultValue !== text) {
+            field.defaultValue = text;
+            field.value = text;
+        }
+    }
     
     // Populate the language dropdown and set the selected language
     if (languageSelect) {
@@ -225,32 +247,96 @@ export async function loadGlobalSettings(
 }
 
 /**
- * Persist globalSettings to hybrid storage (sync prefs + local lists) and notify
- * the background service worker. On a write failure shows an error toast and
- * returns false instead of falsely reporting success.
- * @returns {Promise<boolean>} true on a successful write, false on failure.
+ * Save just the edited fields, based on the latest value in each affected
+ * store. Capture caller-owned values now, before another handler can edit them.
+ * @param {object} changes - Preferences and/or lists to replace.
+ * @returns {Promise<boolean>} True after all required writes succeed.
  */
-export async function saveAndApplyGlobalSettings() {
+export function saveAndApplyGlobalSettings(changes) {
+    const patch = structuredClone(pickKeys(changes, [...SYNC_KEYS, ...LOCAL_KEYS]));
+    return enqueueSettings(() => persistSettings(patch));
+}
+
+/**
+ * Apply a rule edit to the latest list inside the same queue as other saves.
+ * @param {(rules: object[]) => object[]} edit - Return the replacement rules.
+ * @returns {Promise<boolean>}
+ */
+export function saveScheduledRefreshes(edit) {
+    return enqueueSettings(() => persistSettings({}, edit));
+}
+
+/** Read the local lists, falling back to the legacy sync copy until migration. */
+async function readLists(prefs) {
+    const { globalLists } = await chrome.storage.local.get('globalLists');
+    if (globalLists) return globalLists;
+    const source = prefs ?? (await chrome.storage.sync.get('globalSettings')).globalSettings;
+    return pickKeys(source || {}, LOCAL_KEYS);
+}
+
+/** Storage can reorder object keys, but list order and primitive types matter. */
+function sameStoredValue(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length &&
+        keys.every(key => Object.hasOwn(b, key) && sameStoredValue(a[key], b[key]));
+}
+
+/**
+ * Keep the only legacy copy until local storage is durable. For a profile
+ * spanning both stores, undo a failed second write only if no other page
+ * has changed the lists in the meantime.
+ */
+async function persistSettings(patch, editRules) {
+    const syncPatch = pickKeys(patch, SYNC_KEYS);
+    const localPatch = pickKeys(patch, LOCAL_KEYS);
+    let prefs, previousLists, lists;
     try {
-        // Split write: small prefs to sync (cross-device), lists to local (no 8KB limit).
-        await chrome.storage.sync.set({ globalSettings: pickKeys(globalSettings, SYNC_KEYS) });
-        await chrome.storage.local.set({ globalLists: pickKeys(globalSettings, LOCAL_KEYS) });
+        if (Object.keys(syncPatch).length) {
+            const { globalSettings: stored } = await chrome.storage.sync.get('globalSettings');
+            prefs = { ...(stored || pickKeys(DEFAULTS, SYNC_KEYS)), ...syncPatch };
+        }
+        if (editRules || Object.keys(localPatch).length) {
+            previousLists = await readLists(prefs);
+            if (editRules) {
+                localPatch.scheduledRefreshes = editRules(previousLists.scheduledRefreshes || []);
+            }
+            lists = { ...pickKeys(DEFAULTS, LOCAL_KEYS), ...previousLists, ...localPatch };
+            await chrome.storage.local.set({ globalLists: lists });
+        }
+        if (prefs) {
+            // A preference-only save leaves any unmigrated legacy lists intact.
+            if (lists) for (const key of LOCAL_KEYS) delete prefs[key];
+            try {
+                await chrome.storage.sync.set({ globalSettings: prefs });
+            } catch (error) {
+                if (lists) {
+                    const { globalLists } = await chrome.storage.local.get('globalLists');
+                    if (sameStoredValue(globalLists, lists)) {
+                        await chrome.storage.local.set({ globalLists: { ...pickKeys(DEFAULTS, LOCAL_KEYS), ...previousLists } });
+                    }
+                }
+                throw error;
+            }
+        }
     } catch (error) {
         console.error('Failed to save global settings:', error);
-        showToast(`${t('settings_save_error')}: ${error.message}`, 'error');
+        showToast(t('settings_save_error'), 'error');
         return false;
     }
-    chrome.runtime.sendMessage({ action: 'globalSettingsUpdated', newSettings: globalSettings })
-        .catch(() => { /* Background is still asleep or has no listener; onChanged will pick up the change. */ });
-    console.log("Global settings saved and background notified:", globalSettings);
+    const saved = { ...syncPatch, ...localPatch };
+    globalSettings = { ...globalSettings, ...saved };
+    chrome.runtime.sendMessage({ action: 'globalSettingsUpdated', newSettings: saved })
+        .catch(() => { /* storage.onChanged also notifies the worker. */ });
     return true;
 }
 
 /**
- * Attach change handlers to every General-tab control. Each handler updates the
- * in-memory globalSettings and calls saveAndApplyGlobalSettings(). Also registers
+ * Attach change handlers to every General-tab control. Each handler saves its own
+ * field and reflects the persisted value, including after a failure. Also registers
  * a prefers-color-scheme listener that live-updates the body theme while theme==='auto',
- * lazily populates the language select, and reloads the interface language on change.
+ * and reloads the interface language on change.
  * All arguments are optional and null-guarded.
  * @param {HTMLSelectElement} [themeSelect]
  * @param {HTMLInputElement} [globalSoundNotificationCheckbox]
@@ -265,124 +351,66 @@ export async function saveAndApplyGlobalSettings() {
  */
 export function setupGeneralSettingsHandlers(themeSelect, globalSoundNotificationCheckbox, autoRestoreTimersCheckbox, bypassCacheOnRefreshCheckbox, languageSelect = null, intervalJitterEnabledCheckbox = null, intervalJitterPercentButtons = null, autoRecoverEnabledCheckbox = null, pauseWhileActiveEnabledCheckbox = null) {
     if (themeSelect) {
-        themeSelect.addEventListener('change', () => {
-            globalSettings.theme = themeSelect.value;
+        themeSelect.addEventListener('change', async () => {
+            await saveAndApplyGlobalSettings({ theme: themeSelect.value });
+            themeSelect.value = globalSettings.theme;
             document.body.classList.toggle('dark-theme', resolveTheme(globalSettings.theme) === 'dark');
-            saveAndApplyGlobalSettings();
         });
-        // Live reaction to a system theme change - only while the 'auto' mode is selected.
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
             if (globalSettings.theme === 'auto') {
                 document.body.classList.toggle('dark-theme', resolveTheme('auto') === 'dark');
             }
         });
     }
-    if (globalSoundNotificationCheckbox) {
-        globalSoundNotificationCheckbox.addEventListener('change', () => {
-            globalSettings.defaultSoundEnabled = globalSoundNotificationCheckbox.checked;
-            saveAndApplyGlobalSettings();
-        });
-    }
-    if (autoRestoreTimersCheckbox) {
-        autoRestoreTimersCheckbox.addEventListener('change', () => {
-            globalSettings.autoRestoreTimers = autoRestoreTimersCheckbox.checked;
-            saveAndApplyGlobalSettings();
-        });
-    }
-    if (bypassCacheOnRefreshCheckbox) {
-        bypassCacheOnRefreshCheckbox.addEventListener('change', () => {
-            globalSettings.bypassCacheOnRefresh = bypassCacheOnRefreshCheckbox.checked;
-            saveAndApplyGlobalSettings();
-        });
-    }
-    if (intervalJitterEnabledCheckbox) {
-        intervalJitterEnabledCheckbox.addEventListener('change', () => {
-            globalSettings.intervalJitterEnabled = intervalJitterEnabledCheckbox.checked;
-            saveAndApplyGlobalSettings();
+
+    for (const [control, key] of [
+        [globalSoundNotificationCheckbox, 'defaultSoundEnabled'],
+        [autoRestoreTimersCheckbox, 'autoRestoreTimers'],
+        [bypassCacheOnRefreshCheckbox, 'bypassCacheOnRefresh'],
+        [intervalJitterEnabledCheckbox, 'intervalJitterEnabled'],
+        [pauseWhileActiveEnabledCheckbox, 'pauseWhileActiveEnabled']
+    ]) {
+        control?.addEventListener('change', async () => {
+            await saveAndApplyGlobalSettings({ [key]: control.checked });
+            control.checked = globalSettings[key];
         });
     }
     if (autoRecoverEnabledCheckbox) {
         autoRecoverEnabledCheckbox.addEventListener('change', async () => {
-            if (autoRecoverEnabledCheckbox.checked) {
-                // Enabling the feature needs the optional webNavigation permission. Show an explanation
-                // dialog first (what the permission is and why), then request it from within that
-                // dialog's Enable-button gesture. If the user cancels or declines, revert the checkbox.
-                const granted = await confirmAndRequestWebNavigation();
-                if (!granted) {
-                    autoRecoverEnabledCheckbox.checked = false;
-                    showToast(t('recover_permission_denied'), 'info');
-                    return;
-                }
+            const enabled = autoRecoverEnabledCheckbox.checked;
+            if (enabled && !await confirmAndRequestWebNavigation()) {
+                autoRecoverEnabledCheckbox.checked = false;
+                showToast(t('recover_permission_denied'), 'info');
+                return;
             }
-            // Unchecking leaves the granted permission in place; recovery simply stops
-            // running because no rule/tab resolves to on.
-            globalSettings.autoRecoverEnabled = autoRecoverEnabledCheckbox.checked;
-            saveAndApplyGlobalSettings();
-        });
-    }
-    if (pauseWhileActiveEnabledCheckbox) {
-        // Smart pause needs no permission prompt - chrome.idle is a manifest permission. A plain toggle.
-        pauseWhileActiveEnabledCheckbox.addEventListener('change', () => {
-            globalSettings.pauseWhileActiveEnabled = pauseWhileActiveEnabledCheckbox.checked;
-            saveAndApplyGlobalSettings();
+            await saveAndApplyGlobalSettings({ autoRecoverEnabled: enabled });
+            autoRecoverEnabledCheckbox.checked = globalSettings.autoRecoverEnabled && await hasWebNavigationPermission();
         });
     }
     if (intervalJitterPercentButtons) {
-        // Preset percent buttons (no free entry): one active at a time, picks intervalJitterPercent.
-        intervalJitterPercentButtons.addEventListener('click', (e) => {
-            const btn = e.target.closest('.jitter-percent-btn');
-            if (!btn) return;
-            const pct = Number(btn.dataset.percent);
+        intervalJitterPercentButtons.addEventListener('click', async (event) => {
+            const button = event.target.closest('.jitter-percent-btn');
+            if (!button) return;
+            const pct = Number(button.dataset.percent);
             if (!Number.isFinite(pct)) return;
-            globalSettings.intervalJitterPercent = pct;
+            await saveAndApplyGlobalSettings({ intervalJitterPercent: pct });
             intervalJitterPercentButtons.querySelectorAll('.jitter-percent-btn').forEach(b =>
-                b.classList.toggle('active', b === btn));
-            saveAndApplyGlobalSettings();
+                b.classList.toggle('active', Number(b.dataset.percent) === globalSettings.intervalJitterPercent));
         });
     }
     if (languageSelect) {
-        // Populate the language list if it is not filled yet
-        if (languageSelect.children.length === 0) {
-            populateLanguageSelect(languageSelect);
-            const savedLanguage = globalSettings.language || getCurrentLanguage();
-            languageSelect.value = savedLanguage;
-        }
-        
         languageSelect.addEventListener('change', async () => {
-            const newLanguage = languageSelect.value;
-            globalSettings.language = newLanguage;
-            
-            // Set the new language
-            await setLanguage(newLanguage);
-
-            // Save the settings
-            await saveAndApplyGlobalSettings();
-
-            // Show the language-change notification
-            showLanguageChangeNotification();
+            const language = languageSelect.value;
+            if (await saveAndApplyGlobalSettings({ language })) {
+                await setLanguage(language);
+                showLanguageChangeNotification();
+            }
+            languageSelect.value = globalSettings.language || getCurrentLanguage();
         });
     }
 }
 
-/**
- * Return a deep copy of globalSettings, or of a single key's value if provided.
- * Uses JSON round-trip, so values must be JSON-serializable.
- * @param {string} [key] - Optional setting key to read.
- * @returns {Object|*|undefined} Deep copy of the whole object, or of the keyed value; undefined when the key's value is absent or falsy.
- */
+/** Return a detached snapshot, including false and null preferences. */
 export function getGlobalSettings(key) {
-    if (key) {
-        return globalSettings[key] ? JSON.parse(JSON.stringify(globalSettings[key])) : undefined;
-    }
-    return JSON.parse(JSON.stringify(globalSettings)); // Return a copy
-}
-
-/**
- * Replace the in-memory globalSettings object wholesale (used by profile import).
- * Stores the reference directly - no copy is made.
- * @param {Object} newSettings - The full settings object to set.
- * @returns {void}
- */
-export function setGlobalSettings(newSettings) {
-    globalSettings = newSettings;
+    return structuredClone(key ? globalSettings[key] : globalSettings);
 }

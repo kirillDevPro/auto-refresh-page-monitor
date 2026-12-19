@@ -4,7 +4,7 @@
  * Provides search, pagination, add/edit/delete/toggle CRUD, validation, rule-count updates, and
  * recovery-mode display through the shared schedule modal and mode-label helpers.
  */
-import { getGlobalSettings, setGlobalSettings, saveAndApplyGlobalSettings } from './settings.global.js';
+import { getGlobalSettings, saveScheduledRefreshes } from './settings.global.js';
 import { t } from './chromeI18n.js';
 import { formatIntervalLong } from './timeFormat.js';
 import { showConfirm } from './modal.js';
@@ -204,23 +204,11 @@ async function openAddScheduleModal() {
     });
     if (!result) return;
 
-    let currentSettings = getGlobalSettings();
-    if (!currentSettings.scheduledRefreshes) {
-        currentSettings.scheduledRefreshes = [];
+    const rule = { ...result, id: Date.now().toString() };
+    if (await saveScheduledRefreshes(rules => [...rules, rule])) {
+        currentSchedulePage = 1;
+        refreshAfterMutation();
     }
-    currentSettings.scheduledRefreshes.push({
-        id: Date.now().toString(),
-        url: result.url,
-        interval: result.interval,
-        enabled: result.enabled,
-        refreshMode: result.refreshMode,
-        jitterMode: result.jitterMode,
-        recoverMode: result.recoverMode,
-    });
-    setGlobalSettings(currentSettings);
-    saveAndApplyGlobalSettings();
-    currentSchedulePage = 1; // Reset to the first page
-    refreshAfterMutation();
 }
 
 /**
@@ -249,20 +237,8 @@ async function openEditScheduleModal(id) {
     });
     if (!result) return;
 
-    let settings = getGlobalSettings();
-    const itemIndex = settings.scheduledRefreshes.findIndex(i => i.id === id);
-    if (itemIndex > -1) {
-        settings.scheduledRefreshes[itemIndex] = {
-            ...settings.scheduledRefreshes[itemIndex],
-            url: result.url,
-            interval: result.interval,
-            enabled: result.enabled,
-            refreshMode: result.refreshMode,
-            jitterMode: result.jitterMode,
-            recoverMode: result.recoverMode,
-        };
-        setGlobalSettings(settings);
-        saveAndApplyGlobalSettings();
+    if (await saveScheduledRefreshes(rules => rules.map(rule =>
+        rule.id === id ? { ...rule, ...result } : rule))) {
         refreshAfterMutation();
     }
 }
@@ -538,15 +514,11 @@ function refreshAfterMutation() {
  * Toggle the enabled state of the rule with the given id, persist+apply, then reconcile the view.
  * No-op if the id is not found.
  * @param {string} id - The id of the scheduled-refresh rule to toggle.
- * @returns {void}
+ * @returns {Promise<void>}
  */
-function toggleScheduledItem(id) {
-    let currentSettings = getGlobalSettings();
-    const itemIndex = currentSettings.scheduledRefreshes.findIndex(i => i.id === id);
-    if (itemIndex > -1) {
-        currentSettings.scheduledRefreshes[itemIndex].enabled = !currentSettings.scheduledRefreshes[itemIndex].enabled;
-        setGlobalSettings(currentSettings);
-        saveAndApplyGlobalSettings();
+async function toggleScheduledItem(id) {
+    if (await saveScheduledRefreshes(rules => rules.map(rule =>
+        rule.id === id ? { ...rule, enabled: !rule.enabled } : rule))) {
         refreshAfterMutation();
     }
 }
@@ -562,11 +534,7 @@ async function deleteScheduledItem(id) {
         t('delete_schedule_title'),
         { type: 'danger', confirmText: t('delete'), cancelText: t('cancel') }
     );
-    if (confirmed) {
-        let currentSettings = getGlobalSettings();
-        currentSettings.scheduledRefreshes = currentSettings.scheduledRefreshes.filter(i => i.id !== id);
-        setGlobalSettings(currentSettings);
-        saveAndApplyGlobalSettings();
+    if (confirmed && await saveScheduledRefreshes(rules => rules.filter(rule => rule.id !== id))) {
         refreshAfterMutation();
     }
 }

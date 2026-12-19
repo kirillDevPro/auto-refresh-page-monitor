@@ -6,7 +6,7 @@
  * merges it over current settings, downgrades recovery settings when webNavigation is absent,
  * persists the result, and reloads the settings UI.
  */
-import { getGlobalSettings, setGlobalSettings, saveAndApplyGlobalSettings, loadGlobalSettings } from './settings.global.js';
+import { getGlobalSettings, saveAndApplyGlobalSettings, loadGlobalSettings } from './settings.global.js';
 import { showToast } from './modal.js';
 import { t } from './chromeI18n.js';
 import { hasWebNavigationPermission } from './permissions.js';
@@ -84,25 +84,20 @@ export function setupProfileHandlers(
                         // Basic validation for the imported structure: accept files that contain at least
                         // one known global-settings key, including the smart-pause toggle.
                         if (imported && (imported.theme !== undefined || imported.language !== undefined || imported.whitelist !== undefined || imported.scheduledRefreshes !== undefined || imported.blacklist !== undefined || imported.defaultSoundEnabled !== undefined || imported.intervalJitterEnabled !== undefined || imported.autoRecoverEnabled !== undefined || imported.pauseWhileActiveEnabled !== undefined)) {
-                            // Merge with existing settings to preserve any settings not in the imported file,
-                            // or overwrite if the imported file is considered a complete replacement.
-                            // Here, we'll merge, giving precedence to imported values.
-                            const merged = { ...getGlobalSettings(), ...imported };
                             // Auto-recovery needs the optional webNavigation permission, which cannot be
                             // requested from this async file-load callback because there is no live user
                             // gesture. If it is not granted, downgrade imported recovery-on settings so the
                             // UI never shows an enabled recovery state that would silently do nothing.
                             let recoveryDowngraded = false;
                             if (!(await hasWebNavigationPermission())) {
-                                if (merged.autoRecoverEnabled) { merged.autoRecoverEnabled = false; recoveryDowngraded = true; }
-                                if (Array.isArray(merged.scheduledRefreshes)) {
-                                    for (const rule of merged.scheduledRefreshes) {
+                                if (imported.autoRecoverEnabled) { imported.autoRecoverEnabled = false; recoveryDowngraded = true; }
+                                if (Array.isArray(imported.scheduledRefreshes)) {
+                                    for (const rule of imported.scheduledRefreshes) {
                                         if (rule && rule.recoverMode === 'on') { rule.recoverMode = 'off'; recoveryDowngraded = true; }
                                     }
                                 }
                             }
-                            setGlobalSettings(merged);
-                            await saveAndApplyGlobalSettings();
+                            if (!await saveAndApplyGlobalSettings(imported)) return;
                             // Reload all settings to reflect changes in UI from all modules
                             await loadGlobalSettings(
                                 themeSelect,

@@ -1,0 +1,182 @@
+/** Real settings handlers under failed and overlapping hybrid storage operations. */
+import assert from 'node:assert/strict';
+import { Element, reset, local, sync, writes, messages, notices } from './fixtures/options.mjs';
+import { setupUrlRulesHandlers } from '../settings/settings.urlRules.js';
+import { loadGlobalSettings, setupGeneralSettingsHandlers, getGlobalSettings, saveAndApplyGlobalSettings } from '../settings/settings.global.js';
+
+const urlButton = new Element();
+const allow = new Element();
+const deny = new Element();
+const sound = new Element();
+const restore = new Element();
+setupUrlRulesHandlers(urlButton, allow, deny);
+setupGeneralSettingsHandlers(null, sound, restore);
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const fail = async () => { throw new Error('test storage failure'); };
+let passed = 0;
+let failed = 0;
+const report = console.error;
+console.error = () => {};
+
+/** Test each handler with the same original values. */
+async function check(label, run) {
+    reset();
+    await loadGlobalSettings(null, sound, restore, null, allow, deny);
+    try {
+        await run();
+        await settle();
+        passed++;
+        console.log('PASS', label);
+    } catch (error) {
+        failed++;
+        report('FAIL', label, error.message);
+    }
+}
+
+await check('a failed URL list save cannot delete the only legacy copy', async () => {
+    delete local.globalLists;
+    sync.globalSettings.blacklist = ['protected'];
+    await loadGlobalSettings();
+    chrome.storage.local.set = fail;
+    deny.value = 'new';
+    await urlButton.click();
+    await settle();
+    assert.deepEqual(sync.globalSettings.blacklist, ['protected']);
+    assert.deepEqual(getGlobalSettings('blacklist'), ['protected']);
+    assert.equal(messages.length, 0);
+    assert.ok(notices.some(s => s.includes('settings_save_error')));
+    assert.ok(!notices.some(s => s.includes('url_rules_saved')));
+    assert.equal(deny.value, 'new');
+});
+
+await check('URL list writes skip sync and show success only after persistence', async () => {
+    const gate = Promise.withResolvers();
+    const write = chrome.storage.local.set;
+    chrome.storage.local.set = async data => { await gate.promise; await write(data); };
+    allow.value = '  allow  \n\n';
+    deny.value = '  new\nother  ';
+    const saved = urlButton.click();
+    await settle();
+    const announced = notices.length;
+    gate.resolve();
+    await saved;
+    await settle();
+    assert.equal(announced, 0);
+    assert.deepEqual(writes, ['local']);
+    assert.deepEqual(local.globalLists.blacklist, ['new', 'other']);
+    assert.deepEqual(local.globalLists.whitelist, ['allow']);
+    assert.ok(notices.at(-1).includes('url_rules_saved'));
+});
+
+await check('general preferences leave large lists alone and preserve concurrent settings', async () => {
+    sync.globalSettings.theme = 'light';
+    local.globalLists.blacklist = ['another tab'];
+    sound.checked = true;
+    await sound.change();
+    await settle();
+    assert.deepEqual(writes, ['sync']);
+    assert.equal(sync.globalSettings.theme, 'light');
+    assert.equal(sync.globalSettings.defaultSoundEnabled, true);
+    assert.deepEqual(local.globalLists.blacklist, ['another tab']);
+});
+
+await check('a failed general toggle reverts without leaking into later saves', async () => {
+    const write = chrome.storage.sync.set;
+    chrome.storage.sync.set = fail;
+    restore.checked = false;
+    await restore.change();
+    await settle();
+    assert.equal(restore.checked, true);
+    assert.equal(getGlobalSettings('autoRestoreTimers'), true);
+    chrome.storage.sync.set = write;
+    sound.checked = true;
+    await sound.change();
+    await settle();
+    assert.equal(sync.globalSettings.autoRestoreTimers, true);
+});
+
+await check('two quick edits stay ordered across a storage reload', async () => {
+    const gate = Promise.withResolvers();
+    const write = chrome.storage.sync.set;
+    let calls = 0;
+    chrome.storage.sync.set = async data => {
+        if (++calls === 1) await gate.promise;
+        await write(data);
+    };
+    sound.checked = true;
+    const first = sound.change();
+    await settle();
+    const reload = loadGlobalSettings(null, sound, restore);
+    restore.checked = false;
+    const second = restore.change();
+    await settle();
+    const concurrent = calls;
+    gate.resolve();
+    await Promise.all([first, second, reload]);
+    await settle();
+    assert.equal(concurrent, 1);
+    assert.equal(sync.globalSettings.defaultSoundEnabled, true);
+    assert.equal(sync.globalSettings.autoRestoreTimers, false);
+    assert.equal(getGlobalSettings().autoRestoreTimers, false);
+    assert.equal(restore.checked, false);
+});
+
+await check('a mixed save rolls back local lists if the sync write fails', async () => {
+    chrome.storage.sync.set = fail;
+    const result = await saveAndApplyGlobalSettings({ theme: 'light', blacklist: ['new'] });
+    assert.equal(result, false);
+    assert.deepEqual(local.globalLists.blacklist, ['old']);
+    assert.equal(getGlobalSettings('theme'), 'dark');
+    assert.equal(messages.length, 0);
+});
+
+await check('a rollback compares values independently of Chrome key ordering', async () => {
+    chrome.storage.sync.set = async () => {
+        const lists = local.globalLists;
+        local.globalLists = {
+            blacklist: lists.blacklist,
+            scheduledRefreshes: lists.scheduledRefreshes.map(({url, id}) => ({ id, url })),
+            whitelist: lists.whitelist
+        };
+        throw new Error('test sync quota');
+    };
+    const saved = await saveAndApplyGlobalSettings({ theme: 'auto', scheduledRefreshes: [{ url: 'test.test', id: '1' }] });
+    assert.equal(saved, false);
+    assert.deepEqual(local.globalLists.scheduledRefreshes, []);
+});
+
+await check('a rollback leaves a concurrent edit intact', async () => {
+    chrome.storage.sync.set = async () => {
+        local.globalLists.blacklist = ['newer'];
+        throw new Error('test sync quota');
+    };
+    assert.equal(await saveAndApplyGlobalSettings({ theme: 'light', blacklist: ['new'] }), false);
+    assert.deepEqual(local.globalLists.blacklist, ['newer']);
+});
+
+await check('a preference reload preserves a draft in the URL editor', async () => {
+    deny.value = 'draft';
+    sync.globalSettings.theme = 'light';
+    await loadGlobalSettings(null, sound, restore, null, allow, deny);
+    assert.equal(deny.value, 'draft');
+});
+
+await check('a local-only edit preserves missing-store legacy rules and concurrent list updates', async () => {
+    delete local.globalLists;
+    const rule = { id: 'legacy', url: 'old.test', interval: 60, enabled: true };
+    sync.globalSettings.scheduledRefreshes = [rule];
+    await loadGlobalSettings();
+    deny.value = 'one';
+    await urlButton.click();
+    await settle();
+    assert.deepEqual(local.globalLists.scheduledRefreshes, [rule]);
+    local.globalLists.scheduledRefreshes[0].interval = 180;
+    deny.value = 'two';
+    await urlButton.click();
+    await settle();
+    assert.equal(local.globalLists.scheduledRefreshes[0].interval, 180);
+});
+
+console.error = report;
+console.log(`Options saves: ${passed} passed, ${failed} failed`);
+if (failed) process.exitCode = 1;

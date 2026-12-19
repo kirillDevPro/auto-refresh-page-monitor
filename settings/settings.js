@@ -8,12 +8,9 @@
  */
 import { initializeTabs } from './settings.tabs.js';
 import {
-    // globalSettings, // Not directly used, managed via get/set/update
     loadGlobalSettings,
-    saveAndApplyGlobalSettings,
     setupGeneralSettingsHandlers,
-    getGlobalSettings,
-    setGlobalSettings
+    getGlobalSettings
 } from './settings.global.js';
 import { setupUrlRulesHandlers } from './settings.urlRules.js';
 import {
