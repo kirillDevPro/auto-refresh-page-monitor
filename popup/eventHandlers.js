@@ -92,7 +92,7 @@ async function sendMessageToBackground(message) {
         await sendMessageWithRetry(message);
     } catch (error) {
         console.error("Popup error in eventHandlers:", error.message);
-        if (statusMessageEl) statusMessageEl.textContent = t('popup_tab_error');
+        if (statusMessageEl) statusMessageEl.textContent = `${t('bulk_error')}: ${error.message.substring(0, 80)}`;
     }
 }
 

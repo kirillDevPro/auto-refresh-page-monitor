@@ -34,6 +34,7 @@ export const timerDisplaySection = document.querySelector('.timer-display-sectio
 export const bulkResultEl = document.getElementById('bulk-result');
 
 let countdownIntervalId = null;
+let stateRetryTimer = null;
 let latestRequest = 0;
 let emptyCountdowns = 0;
 export let currentActiveTabSettings = {}; // Latest known full tabSettings.
@@ -53,6 +54,7 @@ export function buildPresetButtons() {
     if (!section) return;
     section.replaceChildren(...INTERVAL_PRESETS.map(p => {
         const btn = document.createElement('button');
+        btn.disabled = true;
         btn.dataset.interval = p.value;
         btn.dataset.i18n = p.key;
         btn.textContent = p.key; // placeholder; localizePageElements() replaces it with the translation
@@ -200,7 +202,14 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
         }
     }
 
+    // Applying an interval also sends the selected sound and mode preferences.
+    // Wait for the first successful state read before accepting these actions.
+    for (const control of [setCustomIntervalButton, setRangeButton, soundNotificationCheckbox,
+        refreshModeSelect, jitterModeSelect, recoverModeSelect]) {
+        if (control) control.disabled = false;
+    }
     presetButtons.forEach(btn => {
+        btn.disabled = false;
         btn.classList.remove('active');
         if (effectiveTabSettings.isActive && !effectiveTabSettings.isCustom && parseInt(btn.dataset.interval) === currentInterval) {
             btn.classList.add('active');
@@ -253,30 +262,31 @@ export function updateUIDisplay(tabSettings, globalSettings, remainingTimeForPop
  * background service worker, via sendMessageWithRetry), then call updateUIDisplay to render
  * the popup. Migrates existing users whose stored settings predate the 'auto' theme option
  * (no theme key) to 'dark'. Ignore stale replies. Keep the last known
- * state and retry a running countdown after a messaging outage.
+ * state and retry after a messaging outage, even with no running countdown.
  * @param {number} currentTabId - The active tab id to fetch and render state for.
  * @returns {Promise<void>}
  */
 export async function fetchAndUpdateUIPopup(currentTabId) {
     if (!currentTabId) return;
     const request = ++latestRequest;
+    if (stateRetryTimer !== null) clearTimeout(stateRetryTimer);
+    stateRetryTimer = null;
     try {
         const [globalData, response] = await Promise.all([
             chrome.storage.sync.get('globalSettings'),
             sendMessageWithRetry({ action: 'getTabState', tabId: currentTabId })
         ]);
         if (request !== latestRequest) return;
+        if (!response?.settings) throw new Error('Missing tab state');
         // An existing profile without a theme predates the 'auto' default.
         const prefs = globalData.globalSettings
             ? { theme: 'dark', ...globalData.globalSettings }
             : { theme: 'auto', defaultSoundEnabled: false };
-        updateUIDisplay(response?.settings, prefs, response?.remainingTimeForPopup, currentTabId);
+        updateUIDisplay(response.settings, prefs, response.remainingTimeForPopup, currentTabId);
     } catch (error) {
         if (request !== latestRequest) return;
         console.error('Error fetching popup state:', error.message);
-        if (currentActiveTabSettings.isActive && !currentActiveTabSettings.isPaused && countdownIntervalId === null) {
-            startOrUpdateCountdownDisplay(0, currentTabId);
-        }
+        stateRetryTimer = setTimeout(() => fetchAndUpdateUIPopup(currentTabId), 5000);
         if (statusMessageEl) statusMessageEl.textContent = t('popup_tab_error');
     }
 }

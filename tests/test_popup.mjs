@@ -16,7 +16,7 @@ class Element {
     reportValidity() { return false; }
 }
 const elements = new Map();
-const presets = INTERVAL_PRESETS.map(({ value }) => Object.assign(new Element(), { dataset: { interval: String(value) } }));
+const presets = [];
 globalThis.document = {
     body: new Element(),
     getElementById(id) {
@@ -24,7 +24,7 @@ globalThis.document = {
         return elements.get(id);
     },
     querySelector(selector) {
-        if (selector === '.presets-section') return { replaceChildren() {} };
+        if (selector === '.presets-section') return { replaceChildren(...buttons) { presets.splice(0, presets.length, ...buttons); } };
         if (selector === '.timer-display-section') return this.getElementById('timer');
         return null;
     },
@@ -50,6 +50,7 @@ globalThis.chrome = {
 };
 const ui = await import('../popup/ui.js');
 const handlers = await import('../popup/eventHandlers.js');
+const { setupStorageChangeListener } = await import('../popup/listeners.js');
 const id = 4;
 const input = ui.customIntervalInput;
 ui.buildPresetButtons();
@@ -64,6 +65,10 @@ const render = (state, remaining = 0) => ui.updateUIDisplay(state, prefs, remain
 let passed = 0;
 let failed = 0;
 const send = chrome.runtime.sendMessage;
+let onChange;
+chrome.storage.onChanged = { addListener(fn) { onChange = fn; } };
+setupStorageChangeListener(() => id);
+const readyBeforeRender = presets.some(button => !button.disabled);
 
 /** Simulate one timer callback after a delay, including throttled callbacks. */
 async function tick(seconds) {
@@ -88,6 +93,12 @@ async function check(label, run) {
         failed++;
     }
 }
+
+await check('a pending first read cannot send a preset with uninitialized options', () => {
+    assert.equal(presets.length, INTERVAL_PRESETS.length);
+    assert.equal(readyBeforeRender, false);
+    assert.ok(presets.every(button => !button.disabled));
+});
 
 await check('Start and Set Custom both reject invalid entries without discarding input', () => {
     for (const value of ['10', '30.5', '999999', '']) {
@@ -184,22 +195,41 @@ await check('active zero waits for the worker and never starts overlapping reque
     assert.equal(timers.size, 0);
 });
 
-await check('an exhausted request at zero recovers without another storage event', async () => {
+await check('a re-arm with identical settings refreshes the deadline', async () => {
+    render(active, 35);
+    chrome.runtime.sendMessage = async () => ({ settings: active, remainingTimeForPopup: 180 });
+    await onChange({ tab_4_lastArmed: { newValue: now } }, 'local');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.countdownTimerEl.textContent, '03:00');
+});
+
+await check('an exhausted request recovers from idle, paused and zero with one retry', async () => {
     const timeout = globalThis.setTimeout;
+    const clear = globalThis.clearTimeout;
     const error = console.error;
-    globalThis.setTimeout = fn => queueMicrotask(fn);
+    globalThis.setTimeout = (fn, delay) => {
+        if (delay < 4000) return queueMicrotask(fn);
+        const id = ++sequence;
+        timers.set(id, () => { timers.delete(id); fn(); });
+        return id;
+    };
+    globalThis.clearTimeout = globalThis.clearInterval;
     console.error = () => {};
     try {
-        chrome.runtime.sendMessage = async () => { throw new Error('test outage'); };
-        render(active, 1);
-        await tick(1);
-        assert.equal(ui.statusMessageEl.textContent, 'popup_tab_error');
-        assert.equal(timers.size, 1);
-        chrome.runtime.sendMessage = async () => ({ settings: active, remainingTimeForPopup: 100 });
-        await tick(5);
-        assert.equal(ui.countdownTimerEl.textContent, '01:40');
+        for (const initial of [active, idle, { ...active, isPaused: true }]) {
+            chrome.runtime.sendMessage = async () => { throw new Error('test outage'); };
+            render(initial, 1);
+            if (initial === active) await tick(1);
+            else await ui.fetchAndUpdateUIPopup(id);
+            assert.equal(ui.statusMessageEl.textContent, 'popup_tab_error');
+            assert.equal(timers.size, 1);
+            chrome.runtime.sendMessage = async () => ({ settings: active, remainingTimeForPopup: 100 });
+            await tick(5);
+            assert.equal(ui.countdownTimerEl.textContent, '01:40');
+        }
     } finally {
         globalThis.setTimeout = timeout;
+        globalThis.clearTimeout = clear;
         console.error = error;
     }
 });

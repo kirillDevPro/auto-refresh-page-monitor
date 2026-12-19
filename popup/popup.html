@@ -52,7 +52,7 @@
             <h2 id="custom-interval-label" data-i18n="custom_interval">Custom Interval</h2>
             <div class="custom-interval-row">
                 <input type="number" id="custom-interval-value" min="30" max="86400" step="1" aria-labelledby="custom-interval-label" data-i18n-placeholder="custom_interval_placeholder">
-                <button id="set-custom-interval" data-i18n="set_custom">Set Custom</button>
+                <button id="set-custom-interval" disabled data-i18n="set_custom">Set Custom</button>
             </div>
             <small class="input-hint" data-i18n="interval_bounds_hint">Enter whole seconds from 30 to 86400.</small>
         </div>
@@ -78,17 +78,17 @@
                         <input type="number" id="range-max" min="30" max="86400" step="1" data-i18n-placeholder="interval_range_max">
                     </div>
                     <small class="input-hint" data-i18n="interval_bounds_hint">Enter whole seconds from 30 to 86400.</small>
-                    <button id="set-range" data-i18n="set_range">Set range</button>
+                    <button id="set-range" disabled data-i18n="set_range">Set range</button>
                 </div>
 
                 <div class="options-section">
                     <div class="option-row">
                         <label for="sound-notification" data-i18n="sound_notification">Sound Notification:</label>
-                        <input type="checkbox" id="sound-notification">
+                        <input type="checkbox" id="sound-notification" disabled>
                     </div>
                     <div class="option-row">
                         <label for="refresh-mode" data-i18n="refresh_mode">Refresh Mode:</label>
-                        <select id="refresh-mode">
+                        <select id="refresh-mode" disabled>
                             <option value="default" data-i18n="refresh_mode_default">Default</option>
                             <option value="hard" data-i18n="refresh_mode_hard">Hard (bypass cache)</option>
                             <option value="normal" data-i18n="refresh_mode_normal">Normal (use cache)</option>
@@ -96,7 +96,7 @@
                     </div>
                     <div class="option-row">
                         <label for="jitter-mode" data-i18n="jitter_mode">Randomize Interval:</label>
-                        <select id="jitter-mode">
+                        <select id="jitter-mode" disabled>
                             <option value="default" data-i18n="jitter_mode_default">Default</option>
                             <option value="on" data-i18n="jitter_mode_on">On</option>
                             <option value="off" data-i18n="jitter_mode_off">Off</option>
@@ -104,7 +104,7 @@
                     </div>
                     <div class="option-row">
                         <label for="recover-mode" data-i18n="recover_mode">Auto-recover on error:</label>
-                        <select id="recover-mode">
+                        <select id="recover-mode" disabled>
                             <option value="default" data-i18n="recover_mode_default">Default</option>
                             <option value="on" data-i18n="recover_mode_on">On</option>
                             <option value="off" data-i18n="recover_mode_off">Off</option>
