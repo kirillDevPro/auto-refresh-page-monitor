@@ -679,9 +679,9 @@
     "message": "Virhe",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Anna kelvollinen URL-osoite ja positiivinen aikaväli (sekunnit > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Tunnit, minuutit, sekunnit (00:00:30–24:00:00). Minuutit ja sekunnit välillä 0–59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Haluatko varmasti poistaa tämän aikataulun?",
@@ -717,7 +717,7 @@
   },
   "interval_bounds_hint": {
     "message": "Anna 30–86400 sekuntia kokonaislukuna.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

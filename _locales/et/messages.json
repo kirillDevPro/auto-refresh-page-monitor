@@ -655,9 +655,9 @@
     "message": "Viga",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Sisesta kehtiv URL ja positiivne intervall (sekundid > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Tunnid, minutid, sekundid (00:00:30–24:00:00). Minutid ja sekundid peavad olema vahemikus 0–59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Kas oled kindel, et soovid selle ajakava kustutada?",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "Sisestage 30–86400 täissekundit.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

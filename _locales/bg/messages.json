@@ -655,9 +655,9 @@
     "message": "Грешка",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Въведете валиден URL адрес и положителен интервал (секунди > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Часове, минути, секунди (00:00:30–24:00:00). Минути и секунди от 0 до 59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Сигурни ли сте, че искате да изтриете този график?",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "Въведете от 30 до 86400 цели секунди.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

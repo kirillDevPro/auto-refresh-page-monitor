@@ -655,9 +655,9 @@
     "message": "خطأ",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "أدخل عنوان URL صالحًا وفترة زمنية موجبة (الثواني أكبر من 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "الساعات والدقائق والثواني (00:00:30–24:00:00). أدخل الدقائق والثواني من 0 إلى 59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "هل أنت متأكد أنك تريد حذف هذا الجدول؟",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "أدخل عددًا صحيحًا من الثواني بين 30 و86400.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

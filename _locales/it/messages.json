@@ -655,9 +655,9 @@
     "message": "Errore",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Inserisci un URL valido e un intervallo positivo (secondi > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Ore, minuti, secondi (00:00:30–24:00:00). Minuti e secondi da 0 a 59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Sei sicuro di voler eliminare questa pianificazione?",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "Inserisci un numero intero di secondi da 30 a 86400.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

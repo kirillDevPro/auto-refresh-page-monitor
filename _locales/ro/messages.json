@@ -667,9 +667,9 @@
     "message": "Eroare",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Introduceți un URL valid și un interval pozitiv (secunde > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Ore, minute, secunde (00:00:30–24:00:00). Minutele și secundele trebuie să fie între 0 și 59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Sigur doriți să ștergeți această programare?",
@@ -705,7 +705,7 @@
   },
   "interval_bounds_hint": {
     "message": "Introduceți un număr întreg de secunde între 30 și 86400.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

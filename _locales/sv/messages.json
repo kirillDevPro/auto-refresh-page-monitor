@@ -659,9 +659,9 @@
     "message": "Fel",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Ange en giltig URL och ett positivt intervall (sekunder > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Timmar, minuter, sekunder (00:00:30–24:00:00). Minuter och sekunder ska vara 0–59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Är du säker på att du vill ta bort det här schemat?",
@@ -697,7 +697,7 @@
   },
   "interval_bounds_hint": {
     "message": "Ange ett helt antal sekunder från 30 till 86400.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

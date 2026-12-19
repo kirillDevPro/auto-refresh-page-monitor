@@ -655,9 +655,9 @@
     "message": "오류",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "유효한 URL과 양수 간격(초 > 0)을 입력하세요.",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "시, 분, 초 순서로 00:00:30~24:00:00 범위에서 입력하세요. 분과 초는 각각 0~59 사이여야 합니다.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "이 예약을 삭제하시겠습니까?",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "30초에서 86400초 사이의 정수를 입력하세요.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

@@ -655,9 +655,9 @@
     "message": "错误",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "请输入有效的网址和正整数间隔（秒数 > 0）。",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "按时、分、秒输入，范围为 00:00:30 至 24:00:00。分钟和秒数均为 0 至 59。",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "确定要删除此计划吗？",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "请输入 30 到 86400 之间的整数秒数。",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

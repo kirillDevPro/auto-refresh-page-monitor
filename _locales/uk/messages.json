@@ -655,9 +655,9 @@
     "message": "Помилка",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "Введіть дійсну URL-адресу та додатний інтервал (секунди > 0).",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "Години, хвилини, секунди (від 00:00:30 до 24:00:00). Хвилини й секунди від 0 до 59.",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "Ви впевнені, що хочете видалити цей розклад?",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "Введіть цілу кількість секунд від 30 до 86400.",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

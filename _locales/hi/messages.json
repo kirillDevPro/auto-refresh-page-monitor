@@ -655,9 +655,9 @@
     "message": "त्रुटि",
     "description": "Placeholder shown in stat cards when loading fails"
   },
-  "invalid_schedule_input": {
-    "message": "एक मान्य URL और धनात्मक अंतराल दर्ज करें (सेकंड > 0)।",
-    "description": "Validation toast when adding a schedule with bad input"
+  "schedule_time_hint": {
+    "message": "घंटे, मिनट, सेकंड (00:00:30–24:00:00)। मिनट और सेकंड 0 से 59 के बीच रखें।",
+    "description": "Schedule editor interval bounds and valid minute and second fields"
   },
   "delete_schedule_confirm": {
     "message": "क्या आप वाकई इस शेड्यूल को हटाना चाहते हैं?",
@@ -693,7 +693,7 @@
   },
   "interval_bounds_hint": {
     "message": "30 से 86400 तक सेकंड की पूर्ण संख्या दर्ज करें।",
-    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup and schedule editor"
+    "description": "Hint for intervals from 30 to 86400 whole seconds in the popup"
   },
   "status_active": {
     "message": "Active",

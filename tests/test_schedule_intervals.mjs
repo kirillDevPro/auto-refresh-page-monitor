@@ -22,5 +22,8 @@ for (const locale of locales) {
     const messages = JSON.parse(readFileSync(new URL(locale + '/messages.json', directory), 'utf8'));
     const hint = messages.interval_bounds_hint.message.replace(/[۰-۹]/g, digit => String(digit.charCodeAt(0) - 0x6f0));
     assert.ok(hint.includes(String(MIN_INTERVAL_SECONDS)) && hint.includes(String(MAX_INTERVAL_SECONDS)), locale);
+    const timeHint = messages.schedule_time_hint?.message || '';
+    assert.ok(['00:00:30', '24:00:00', '59'].every(part => timeHint.includes(part)), locale);
+    assert.ok(!messages.invalid_schedule_input, locale);
 }
 console.log(`Schedule input: ${cases.length} cases and ${locales.length} locales passed, 0 failed`);

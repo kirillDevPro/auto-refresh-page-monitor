@@ -99,7 +99,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         // Keep both bounds visible before the user saves the rule.
         const customHint = document.createElement('small');
         customHint.className = 'input-hint';
-        customHint.textContent = t('interval_bounds_hint');
+        customHint.textContent = t('schedule_time_hint');
         customField.appendChild(customLabel);
         customField.appendChild(timeRow);
         customField.appendChild(customHint);

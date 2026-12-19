@@ -137,10 +137,10 @@ export function initializeScheduledRefreshesUI(elements) {
  */
 function validateScheduleData(data, excludeId) {
     if (!data.url) {
-        return t('invalid_schedule_input');
+        return t('invalid_schedule_url');
     }
     if (!isValidScheduleInterval(data.interval)) {
-        return t('interval_bounds_hint');
+        return t('schedule_time_hint');
     }
 
     const currentSettings = getGlobalSettings();
