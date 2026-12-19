@@ -1,6 +1,6 @@
 /** Timers must recover even if storage outlasts the worker's short bootstrap retry. */
 import assert from 'node:assert/strict';
-import { alarms, tabs, local } from './fixtures/worker.mjs';
+import { alarms, tabs, local, fire } from './fixtures/worker.mjs';
 import { ALARM_NAMES, KEEPALIVE_INTERVAL_MINUTES, tabAlarmName } from '../background/constants.js';
 import { initializeLifecycle, ensureInitialized, handleKeepaliveAlarm, resetInitialization } from '../background/lifecycle.js';
 import { initializeAlarmHandler } from '../background/alarmHandler.js';
@@ -69,15 +69,20 @@ try {
         await chrome.alarms.onAlarm.fire(alarms.get(ALARM_NAMES.KEEPALIVE));
         assert.ok(alarms.has(tabAlarmName(2)), 'restore continues after a broken tab');
         assert.equal(sweeps, 1, 'a tab failure must not block unrelated checks');
+        await fire(2);
+        assert.ok(local.tab_2.isAutoRefresh);
+        const healthyTimer = alarms.get(tabAlarmName(2));
         chrome.alarms.create = create;
         await chrome.alarms.onAlarm.fire(alarms.get(ALARM_NAMES.KEEPALIVE));
         assert.ok(alarms.has(tabAlarmName(1)), 'the missing timer recovers on a later tick');
         assert.equal(sweeps, 2);
+        assert.ok(local.tab_2.isAutoRefresh, 'the retry must not reset a healthy tab still loading');
+        assert.equal(alarms.get(tabAlarmName(2)), healthyTimer, 'leave a healthy timer alone');
     } finally {
         clearBadgeTimer(1);
         clearBadgeTimer(2);
     }
-    console.log('Bootstrap recovery: 4 passed, 0 failed');
+    console.log('Bootstrap recovery: 5 passed, 0 failed');
 } finally {
     console.error = report;
 }

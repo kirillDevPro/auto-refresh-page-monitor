@@ -18,6 +18,9 @@ import { readSchedulePattern, matchesSchedulePattern } from '../shared/scheduleP
 // Rule objects belong to an immutable settings snapshot. Replacing it lets
 // the corresponding parsed patterns be collected without an eviction timer.
 const patterns = new WeakMap();
+// A partial bootstrap retries only the tabs it could not restore. A fresh
+// worker or a subsequent full bootstrap starts without this filter.
+let failedStartupTabs;
 let logActivityFunc;
 
 /**
@@ -233,21 +236,26 @@ async function restoreManualTimer(tabId, url, settings) {
 
 /**
  * Re-evaluate the open tabs at startup or after a rule change.
- * @param {boolean} restoreManual - Whether to restore manual timers as well.
+ * @param {boolean} startup - Restore persisted manual timers when enabled.
  */
-async function reapplyTimers(restoreManual) {
+async function reapplyTimers(startup) {
     const tabs = await chrome.tabs.query({});
+    const restoreManual = startup && getGlobalAppSettings().autoRestoreTimers !== false;
+    const failed = new Set();
     let firstFailure;
     for (const tab of tabs) {
+        if (startup && failedStartupTabs && !failedStartupTabs.has(tab.id)) continue;
         if (tab.id && isRefreshableUrl(tab.url)) {
             try {
                 await applyScheduledRefreshIfNeeded(tab.id, tab.url, restoreManual);
             } catch (error) {
                 // Finish the other tabs before signaling that startup needs a retry.
                 firstFailure ??= error;
+                failed.add(tab.id);
             }
         }
     }
+    if (startup) failedStartupTabs = failed.size ? failed : undefined;
     if (firstFailure) throw firstFailure;
 }
 
@@ -256,7 +264,7 @@ export async function reapplyTimersOnStartup() {
     await loadGlobalSettings();
     // An unavailable list is different from the user deleting the last rule.
     if (!isGlobalSettingsLoaded()) return;
-    await reapplyTimers(getGlobalAppSettings().autoRestoreTimers !== false);
+    await reapplyTimers(true);
 }
 
 /** Apply changes to scheduled rules without resetting any manual timers. */
