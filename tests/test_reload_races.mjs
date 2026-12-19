@@ -4,7 +4,7 @@ import { local, tabs, alarms, reloads, fire } from './fixtures/worker.mjs';
 import { tabAlarmName, recoverAlarmName } from '../background/constants.js';
 import { initializeStateManagement } from '../background/state.js';
 import { initializeAlarmHandler, checkAndRearmOrphanedAlarms } from '../background/alarmHandler.js';
-import { initializeNavigationRecovery, handleRecoveryAlarm } from '../background/navigationRecovery.js';
+import { initializeNavigationRecovery, handleRecoveryAlarm, checkStuckLoads } from '../background/navigationRecovery.js';
 import { initializeTabLifecycleHandlers } from '../background/tabLifecycle.js';
 import { loadGlobalSettings, updateGlobalAppSettings } from '../background/settings.js';
 import { applyScheduledRefreshIfNeeded, deactivateScheduledTab, urlMatchesAnyEnabledSchedule } from '../background/scheduler.js';
@@ -377,6 +377,88 @@ for (const recovery of [true, false]) {
         } finally {
             release.resolve();
             chrome.tabs.query = query;
+        }
+    });
+}
+
+await check(31, 'two completion cleanups cannot erase the next failure', async (id, key) => {
+    const navigation = { tabId: id, frameId: 0, url };
+    const clear = chrome.alarms.clear;
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    chrome.alarms.clear = async name => {
+        chrome.alarms.clear = clear;
+        const result = await clear(name);
+        entered.resolve();
+        await release.promise;
+        return result;
+    };
+    const first = chrome.webNavigation.onCompleted.fire(navigation);
+    await entered.promise;
+    const second = chrome.webNavigation.onCompleted.fire(navigation);
+    const failedLoad = chrome.webNavigation.onErrorOccurred.fire({ ...navigation, error: 'net::ERR_TIMED_OUT' });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    await Promise.all([first, second, failedLoad]);
+    assert.ok(alarms.has(recoverAlarmName(id)));
+    assert.equal(local[key]?.count, 1);
+});
+
+await check(32, 'completion invalidates an old stuck-load read', async (id, key) => {
+    const navigation = { tabId: id, frameId: 0, url };
+    await chrome.webNavigation.onCompleted.fire(navigation);
+    local.tab_32_loadStartedAt = Date.now() - 600000;
+    const get = chrome.storage.local.get;
+    chrome.storage.local.get = async name => {
+        const snapshot = await get(name);
+        if (name === 'tab_32_loadStartedAt') await chrome.webNavigation.onCompleted.fire(navigation);
+        return snapshot;
+    };
+    try {
+        await checkStuckLoads();
+        assert.equal(local[key], undefined);
+        assert.equal(alarms.has(recoverAlarmName(id)), false);
+    } finally {
+        chrome.storage.local.get = get;
+    }
+});
+
+await check(33, 'a successful page cannot retain a late committed-load marker', async id => {
+    const navigation = { tabId: id, frameId: 0, url };
+    chrome.storage.local.set = async data => {
+        if (data.tab_33_loadStartedAt) await chrome.webNavigation.onCompleted.fire(navigation);
+        await set(data);
+    };
+    await chrome.webNavigation.onCommitted.fire(navigation);
+    assert.equal(local.tab_33_loadStartedAt, undefined);
+});
+
+for (const revoke of [true, false]) {
+    await check(revoke ? 34 : 35, 'disable recovery during URL check, revoke=' + revoke, async (id, key) => {
+        const navigation = chrome.webNavigation;
+        let change;
+        chrome.tabs.get = async tabId => {
+            if (local['tab_' + tabId]?.isAutoRefresh) {
+                if (revoke) {
+                    delete chrome.webNavigation;
+                    await chrome.permissions.onRemoved.fire({ permissions: ['webNavigation'] });
+                } else {
+                    change = new Promise(resolve => chrome.runtime.onMessage.fire(
+                        { tabId, action: 'updateRecoverMode', recoverMode: 'off' }, {}, resolve));
+                }
+            }
+            return getTab(tabId);
+        };
+        try {
+            await fire(id, true);
+            await change;
+            assert.equal(reloads.some(r => r.id === id), false);
+            assert.equal(local[key], undefined);
+            assert.ok(!local['tab_' + id].isAutoRefresh);
+            assert.ok(alarms.has(tabAlarmName(id)));
+        } finally {
+            chrome.webNavigation = navigation;
+            if (revoke) await chrome.permissions.onAdded.fire({ permissions: ['webNavigation'] });
         }
     });
 }

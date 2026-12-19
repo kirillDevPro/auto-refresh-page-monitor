@@ -380,6 +380,15 @@ export async function handleRecoveryAlarm(alarm) {
     }
 }
 
+/** Track the marker across a concurrent completion, including a delayed storage write. */
+const recordLoadStart = trackRecovery(serializeTabUpdates(async (tabId, isCurrent, url) => {
+    if (!await ensureGlobalSettingsLoaded('committed') || !isAllowedByUrlRules(url)) return;
+    const settings = await getTabState(tabId);
+    if (!settings.isActive || settings.isPaused || !resolveRecoverMode(settings.recoverMode) || !isCurrent()) return;
+    await chrome.storage.local.set({ [loadStartedKey(tabId)]: Date.now() });
+    if (!isCurrent()) await clearLoadMarker(tabId);
+}));
+
 /**
  * webNavigation.onCommitted handler that records the start of a main-frame load for a monitored,
  * recovery-enabled tab so the stuck-load sweep can detect a load that never completes/errors.
@@ -389,29 +398,25 @@ export async function handleRecoveryAlarm(alarm) {
 async function handleCommitted(details) {
     try {
         if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
-        if (!await ensureGlobalSettingsLoaded('committed') || !isAllowedByUrlRules(details.url)) return;
-        const settings = await getTabState(details.tabId);
-        if (!settings || !settings.isActive || settings.isPaused) return;
-        if (!resolveRecoverMode(settings.recoverMode)) return;
-        await chrome.storage.local.set({ [loadStartedKey(details.tabId)]: Date.now() });
+        await recordLoadStart(details.tabId, details.url);
     } catch (e) {
         // Navigation event handlers must never throw.
     }
 }
 
 /**
- * webNavigation.onCompleted handler. A successful main-frame load is the reset signal: clear the
- * stuck marker, retry counter and any pending recovery alarm so the next failure starts fresh.
- * @param {chrome.webNavigation.WebNavigationFramedCallbackDetails} details
+ * Invalidate outstanding navigation work before any await. The next failure
+ * must wait for all older cleanups, including overlapping completions.
+ * @param {number} tabId
  * @returns {Promise<void>}
  */
-async function handleCompleted(details) {
-    if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
-    const { tabId } = details;
+export async function cancelTabRecovery(tabId) {
     pendingRecoveries.delete(tabId);
-    const cleanup = getTabState(tabId).then(settings => {
+    const previous = completionCleanup.get(tabId);
+    const current = getTabState(tabId).then(settings => {
         if (settings.isActive) return resetRecovery(tabId);
     }).catch(() => {}); // Navigation listeners must not reject.
+    const cleanup = previous ? Promise.all([previous, current]) : current;
     completionCleanup.set(tabId, cleanup);
     try {
         await cleanup;
@@ -419,6 +424,19 @@ async function handleCompleted(details) {
         if (completionCleanup.get(tabId) === cleanup) completionCleanup.delete(tabId);
     }
 }
+
+/** A successful main-frame load resets recovery and the stuck-load marker. */
+function handleCompleted(details) {
+    if (details.frameId !== 0 || !isRefreshableUrl(details.url)) return;
+    return cancelTabRecovery(details.tabId);
+}
+
+/** Return the marker only if the page did not finish during the storage read. */
+const readLoadStart = trackRecovery(async (tabId, isCurrent) => {
+    const key = loadStartedKey(tabId);
+    const stored = await chrome.storage.local.get(key);
+    return isCurrent() ? stored[key] : undefined;
+});
 
 /**
  * webNavigation.onErrorOccurred handler. Acts only on a recoverable main-frame
@@ -484,9 +502,7 @@ export async function checkStuckLoads() {
 
             let startedAt = 0;
             try {
-                const key = loadStartedKey(tab.id);
-                const stored = await chrome.storage.local.get(key);
-                startedAt = stored[key] || 0;
+                startedAt = await readLoadStart(tab.id);
             } catch (e) {
                 continue;
             }

@@ -14,6 +14,7 @@ import { isTabNotFoundError } from './actionUtils.js';
 import { recordLastUsedInterval, resolveStartInterval } from './startInterval.js';
 import { cancelPendingReload } from './inFlightTabs.js';
 import { runControl } from './controlQueue.js';
+import { cancelTabRecovery } from './navigationRecovery.js';
 
 let reapplyScheduledRefreshesToAllTabsFunc;
 let statisticsCollectorInstance;
@@ -113,6 +114,9 @@ export function setupMessageHandler(dependencies) {
             (request.action === 'start' && sanitizeInterval(request.interval) !== null)) {
             // Interrupt before waiting for a bulk operation in another window.
             cancelPendingReload(tabId);
+        }
+        if (request.action === 'updateRecoverMode' && request.recoverMode === 'off') {
+            cancelTabRecovery(tabId);
         }
         runControl(() => handleTabMessage(request, tabId, sendResponse)).catch((error) => {
             console.error('handleTabMessage error:', error);

@@ -24,9 +24,9 @@ const markReload = serializeTabUpdates(async tabId => {
 const checkTarget = serializeTabUpdates(async (tabId, pendingRecovery) => {
     const state = await getTabState(tabId);
     if (isTabClosed(tabId) || isReloadCancelled(tabId) || !state.isActive || state.isPaused || !state.isAutoRefresh) return;
-    const canRecover = !pendingRecovery || (chrome.webNavigation
-        && resolveRecoverMode(state.recoverMode) && await pendingRecovery());
+    const pending = !pendingRecovery || await pendingRecovery();
     const { url } = await chrome.tabs.get(tabId);
+    const canRecover = !pendingRecovery || (pending && chrome.webNavigation && resolveRecoverMode(state.recoverMode));
     if (state.isScheduled && url && !urlMatchesAnyEnabledSchedule(url)) {
         await deactivateScheduledTab(tabId, state);
         return;
