@@ -12,204 +12,117 @@ const RETENTION_DAYS_AGGRESSIVE = 30;  // when storage usage reaches 90% of quot
  * and runs retention-based plus quota-triggered graduated cleanup.
  */
 export class StatisticsCollector {
-    /**
-     * Initialize the in-memory state and kick off async initialization.
-     * Sets up the write queue and stores the initialization promise so
-     * callers can await readiness via ensureInitialized().
-     */
+    /** Start with an empty queue, without touching storage. */
     constructor() {
-        this._isInitialized = false;
-        this._writeQueue = Promise.resolve();
-        this._initializationPromise = this._initialize();
+        this._tail = Promise.resolve();
+        this._pendingRefreshes = null;
     }
 
     /**
-     * One-time async initialization: read current statistics and, on first
-     * run, seed general.extensionStartTime. The seed save is best-effort —
-     * its failure does not block initialization since the read succeeded.
-     * On a read error, null out the initialization promise so a later
-     * ensureInitialized() can retry.
-     * @returns {Promise<void>}
+     * Serialize reads, resets and refresh batches in arrival order. A caller that
+     * needs a result sees the original rejection, while the next operation always
+     * starts from a settled queue. Reads and resets split adjacent batches.
+     * @param {Function} operation - Storage operation to run next.
+     * @returns {Promise<*>} The operation's result.
      */
-    async _initialize() {
-        if (this._isInitialized) return;
-        try {
-            const stats = await this.getStatisticsInternal();
+    _enqueue(operation) {
+        this._pendingRefreshes = null;
+        const result = this._tail.then(operation);
+        this._tail = result.catch(error => console.error('Statistics operation failed:', error));
+        return result;
+    }
+
+    /**
+     * Read lazily so merely waking the worker never loads the entire history.
+     * A rejected read must abort the update, or writing defaults would erase it.
+     * @returns {Promise<object>} Stored statistics, or defaults only if absent.
+     */
+    async _readStatistics() {
+        const { statistics } = await chrome.storage.local.get('statistics');
+        return statistics ?? this.getDefaultStatistics();
+    }
+
+    /** @returns {Promise<object>} A snapshot including all earlier refreshes. */
+    getStatistics() {
+        return this._enqueue(async () => {
+            const stats = await this._readStatistics();
             if (!stats.general.extensionStartTime) {
                 stats.general.extensionStartTime = Date.now();
-                // Best-effort seed write: its failure (e.g. storage unavailable across an SW transition) must
-                // not block _isInitialized — the read already succeeded, which is enough.
-                try { await this.saveStatistics(stats); } catch (e) { /* seed best-effort */ }
+                await this.saveStatistics(stats);
             }
-            this._isInitialized = true;
-        } catch (error) {
-            console.error("Error during StatisticsCollector initialization:", error);
-            // Null out the promise so the next ensureInitialized() recreates it and retries,
-            // rather than getting stuck on an already-resolved incomplete promise until a cold start.
-            this._initializationPromise = null;
-        }
+            return stats;
+        });
     }
 
     /**
-     * Await one-time initialization, recreating the initialization promise
-     * if a prior attempt nulled it out (singleton is re-initializable).
-     * @returns {Promise<void>}
-     */
-    async ensureInitialized() {
-        if (this._isInitialized) return;
-        // Recreate the promise if the previous attempt reset it to null (singleton re-initializable).
-        if (!this._initializationPromise) {
-            this._initializationPromise = this._initialize();
-        }
-        await this._initializationPromise;
-    }
-
-    /**
-     * Public accessor: ensure one-time initialization has completed, then
-     * return the raw statistics object from storage.
-     * @returns {Promise<object>} The stored statistics, or defaults.
-     */
-    async getStatistics() {
-        await this.ensureInitialized();
-        return this.getStatisticsInternal();
-    }
-    
-    /**
-     * Queue a refresh-recording write so concurrent refreshes don't race.
-     * Errors are caught and logged; the queue chain is preserved.
-     * @param {number} tabId - ID of the refreshed tab.
+     * Collect events waiting for the same turn in the write queue. No timer is
+     * needed, so suspension cannot strand a delayed flush. Fire-and-forget callers
+     * get the error-handled promise for exactly their batch.
+     * @param {number} tabId - Source tab, retained for the alarm handler's API.
      * @param {string} url - URL that was refreshed.
      * @param {number} interval - Refresh interval in seconds.
      * @param {boolean} [success=true] - Whether the refresh succeeded.
-     * @returns {Promise<void>} Resolves when this write completes.
-     */
-    recordRefresh(tabId, url, interval, success = true) {
-        const thisWrite = this._writeQueue.then(
-            () => this._recordRefreshInternal(tabId, url, interval, success)
-        ).catch((error) => {
-            console.error('Error recording refresh statistics:', error);
-        });
-        this._writeQueue = thisWrite;
-        return thisWrite;
-    }
-
-    /**
-     * Apply a single refresh to all statistics buckets (general, daily,
-     * per-day-per-URL, hourly pattern, per-URL, and per-interval), then
-     * persist. Maintains incremental averages instead of unbounded arrays.
-     * @param {number} tabId - ID of the refreshed tab (unused; kept for API symmetry).
-     * @param {string} url - URL that was refreshed.
-     * @param {number} interval - Refresh interval in seconds.
-     * @param {boolean} success - Whether the refresh succeeded.
      * @returns {Promise<void>}
      */
-    async _recordRefreshInternal(tabId, url, interval, success) {
-        const stats = await this.getStatistics();
-        const today = this.getTodayKey();
-        const hour = new Date().getHours();
-
-        // General statistics
-        stats.general.totalRefreshes++;
-        this.updateAverageInterval(stats, interval);
-
-        // Add the interval duration to the total active time
-        const intervalMs = interval * 1000; // convert seconds to milliseconds
-        stats.general.totalActiveTime += intervalMs;
-
-        // Daily statistics
-        if (!stats.daily[today]) {
-            stats.daily[today] = {
-                refreshes: 0,
-                activeTime: 0,
-                urls: {}, // Structure for storing per-URL statistics for the day
-                intervalSum: 0,
-                intervalCount: 0,
-                hourlyPattern: new Array(24).fill(0),
-                successfulRefreshes: 0,
-                failedRefreshes: 0
-            };
+    recordRefresh(tabId, url, interval, success = true) {
+        if (!this._pendingRefreshes) {
+            const batch = [];
+            this._enqueue(async () => {
+                if (this._pendingRefreshes === batch) this._pendingRefreshes = null;
+                const stats = await this._readStatistics();
+                stats.general.extensionStartTime ||= batch[0].timestamp;
+                for (const event of batch) this._applyRefresh(stats, event);
+                await this.saveStatistics(stats);
+            });
+            this._pendingRefreshes = batch;
         }
-
-        stats.daily[today].refreshes++;
-        stats.daily[today].activeTime += intervalMs; // add the interval duration
-
-        // Update statistics for the specific URL for the current day
-        if (!stats.daily[today].urls) {
-            stats.daily[today].urls = {};
-        }
-        if (!stats.daily[today].urls[url]) {
-            stats.daily[today].urls[url] = {
-                refreshes: 0,
-                activeTime: 0,
-                successfulRefreshes: 0,
-                failedRefreshes: 0
-            };
-        }
-        stats.daily[today].urls[url].refreshes++;
-        stats.daily[today].urls[url].activeTime += intervalMs;
-        if (success) {
-            stats.daily[today].urls[url].successfulRefreshes++;
-        } else {
-            stats.daily[today].urls[url].failedRefreshes++;
-        }
-
-        // Incremental average instead of unbounded array (prevents storage bloat)
-        stats.daily[today].intervalSum = (stats.daily[today].intervalSum || 0) + interval;
-        stats.daily[today].intervalCount = (stats.daily[today].intervalCount || 0) + 1;
-        stats.daily[today].hourlyPattern[hour]++;
-
-        if (success) {
-            stats.daily[today].successfulRefreshes++;
-        } else {
-            stats.daily[today].failedRefreshes++;
-        }
-
-        // Per-URL statistics
-        if (!stats.urls[url]) {
-            stats.urls[url] = {
-                totalRefreshes: 0,
-                lastRefresh: null,
-                totalActiveTime: 0,
-                averageInterval: 0,
-                successfulRefreshes: 0,
-                failedRefreshes: 0,
-                firstSeen: Date.now()
-            };
-        }
-
-        stats.urls[url].totalRefreshes++;
-        stats.urls[url].lastRefresh = Date.now();
-        stats.urls[url].totalActiveTime += intervalMs; // add the interval duration for this URL
-
-        if (success) {
-            stats.urls[url].successfulRefreshes++;
-        } else {
-            stats.urls[url].failedRefreshes++;
-        }
-
-        // Update the average interval for this URL
-        this.updateUrlAverageInterval(stats.urls[url], interval);
-
-        // Per-interval statistics
-        const intervalKey = interval.toString();
-        stats.intervals[intervalKey] = (stats.intervals[intervalKey] || 0) + 1;
-
-        await this.saveStatistics(stats);
+        this._pendingRefreshes.push({ url, interval, success, timestamp: Date.now() });
+        return this._tail;
     }
 
     /**
-     * Read the raw statistics object from chrome.storage.local, returning
-     * defaults if absent or on error. Does not trigger initialization.
-     * @returns {Promise<object>} The stored statistics, or defaults.
+     * Fold an event into the existing counters using its arrival time, even
+     * if the storage queue crossed midnight. Round only the displayed mean.
+     * @param {object} stats - Mutable statistics snapshot.
+     * @param {object} event - One queued refresh.
      */
-    async getStatisticsInternal() {
-        try {
-            const { statistics } = await chrome.storage.local.get('statistics');
-            return statistics || this.getDefaultStatistics();
-        } catch (error) {
-            console.error('Error getting statistics internal:', error);
-            return this.getDefaultStatistics();
+    _applyRefresh(stats, { url, interval, success, timestamp }) {
+        const date = new Date(timestamp);
+        const today = date.toISOString().split('T')[0];
+        const intervalMs = interval * 1000;
+        const outcome = success ? 'successfulRefreshes' : 'failedRefreshes';
+
+        const day = stats.daily[today] ??= {
+            refreshes: 0, activeTime: 0, urls: {}, intervalSum: 0, intervalCount: 0,
+            hourlyPattern: new Array(24).fill(0), successfulRefreshes: 0, failedRefreshes: 0
+        };
+        day.refreshes++;
+        day.activeTime += intervalMs;
+        day.intervalSum = (day.intervalSum || 0) + interval;
+        day.intervalCount = (day.intervalCount || 0) + 1;
+        day.hourlyPattern[date.getHours()]++;
+        day[outcome]++;
+
+        day.urls ??= {};
+        const dayUrl = day.urls[url] ??= {
+            refreshes: 0, activeTime: 0, successfulRefreshes: 0, failedRefreshes: 0
+        };
+        dayUrl.refreshes++;
+        dayUrl.activeTime += intervalMs;
+        dayUrl[outcome]++;
+
+        const urlStats = stats.urls[url] ??= {
+            totalRefreshes: 0, totalActiveTime: 0, successfulRefreshes: 0,
+            failedRefreshes: 0, firstSeen: timestamp
+        };
+        urlStats.lastRefresh = timestamp;
+        urlStats[outcome]++;
+        for (const bucket of [stats.general, urlStats]) {
+            bucket.totalRefreshes++;
+            bucket.totalActiveTime += intervalMs;
+            bucket.averageInterval = Math.round(bucket.totalActiveTime / 1000 / bucket.totalRefreshes);
         }
+        stats.intervals[interval] = (stats.intervals[interval] || 0) + 1;
     }
 
     /**
@@ -277,10 +190,10 @@ export class StatisticsCollector {
             const baseAllTimeData = allStats.urls[url] || {};
             filteredUrls[url] = {
                 ...baseAllTimeData,
-                totalRefreshes: periodData.totalRefreshes,
-                totalActiveTime: periodData.totalActiveTime,
-                successfulRefreshes: periodData.successfulRefreshes,
-                failedRefreshes: periodData.failedRefreshes,
+                ...periodData,
+                averageInterval: periodData.totalRefreshes
+                    ? Math.round(periodData.totalActiveTime / 1000 / periodData.totalRefreshes)
+                    : 0
             };
         });
 
@@ -345,14 +258,10 @@ export class StatisticsCollector {
      * Overwrite stored statistics with a fresh default object.
      * @returns {Promise<void>}
      */
-    async resetStatistics() {
-        try {
-            await chrome.storage.local.set({
-                statistics: this.getDefaultStatistics()
-            });
-        } catch (error) {
-            console.error('Error resetting statistics:', error);
-        }
+    resetStatistics() {
+        return this._enqueue(() => chrome.storage.local.set({
+            statistics: this.getDefaultStatistics()
+        }));
     }
 
     /**
@@ -388,51 +297,6 @@ export class StatisticsCollector {
             urls: {},
             intervals: {}
         };
-    }
-
-    // Helper methods
-    /**
-     * Return today's date key in YYYY-MM-DD form (UTC, from ISO string).
-     * @returns {string} The date key used in the daily statistics map.
-     */
-    getTodayKey() {
-        return new Date().toISOString().split('T')[0];
-    }
-
-    /**
-     * Fold a new interval into the running average in stats.general using
-     * an incremental mean over general.totalRefreshes (rounded).
-     * @param {object} stats - The statistics object (general.averageInterval is mutated).
-     * @param {number} newInterval - The new interval in seconds.
-     */
-    updateAverageInterval(stats, newInterval) {
-        const total = stats.general.totalRefreshes;
-        if (total === 1) {
-            stats.general.averageInterval = newInterval;
-        } else {
-            const currentAvg = stats.general.averageInterval || 0;
-            stats.general.averageInterval = Math.round(
-                (currentAvg * (total - 1) + newInterval) / total
-            );
-        }
-    }
-
-    /**
-     * Fold a new interval into a per-URL running average using an
-     * incremental mean over urlStats.totalRefreshes (rounded).
-     * @param {object} urlStats - A per-URL stats object (averageInterval is mutated).
-     * @param {number} newInterval - The new interval in seconds.
-     */
-    updateUrlAverageInterval(urlStats, newInterval) {
-        const total = urlStats.totalRefreshes;
-        if (total === 1) {
-            urlStats.averageInterval = newInterval;
-        } else {
-            const currentAvg = urlStats.averageInterval || 0;
-            urlStats.averageInterval = Math.round(
-                (currentAvg * (total - 1) + newInterval) / total
-            );
-        }
     }
 
     /**

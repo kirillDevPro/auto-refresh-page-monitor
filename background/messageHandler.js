@@ -420,7 +420,6 @@ async function handleGlobalMessage(request, sendResponse) {
     switch (request.action) {
         case 'getStatistics':
             try {
-                await statisticsCollectorInstance.ensureInitialized(); // Ensure stats storage is ready
                 let stats;
                 if (request.period) {
                     stats = await statisticsCollectorInstance.getStatisticsByPeriod(request.period);
