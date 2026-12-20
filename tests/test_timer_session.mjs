@@ -185,7 +185,9 @@ try {
     restart();
     open(101, 'manual?secret=private#section');
     open(102, 'paused');
-    open(103, 'rule-pause');
+    const loadingRule = open(103, 'rule-pause');
+    loadingRule.pendingUrl = loadingRule.url;
+    loadingRule.url = 'about:blank';
     open(104, 'rule-live');
     open(105, 'after?step=2#new');
     open(106, 'changed?query=two');
@@ -197,7 +199,7 @@ try {
     open(112, 'before');
     const pending = open(113, 'pending');
     pending.pendingUrl = pending.url;
-    pending.url = '';
+    pending.url = 'about:blank';
     open(114, 'to-private', 14, true);
     open(115, 'rule-override');
     open(16, 'unchanged');
@@ -207,6 +209,13 @@ try {
 
     await check('the first popup read waits for remapping', async () => {
         assert.equal((await firstRead).isPaused, true);
+    });
+    await check('a placeholder completion cannot clear a restored schedule pause', async () => {
+        await chrome.tabs.onUpdated.fire(103, { status: 'complete' }, loadingRule);
+        loadingRule.url = loadingRule.pendingUrl;
+        delete loadingRule.pendingUrl;
+        await chrome.tabs.onUpdated.fire(103, { status: 'complete', url: loadingRule.url }, loadingRule);
+        assert.ok((await getTabState(103)).isPaused && !alarms.has(tabAlarmName(103)));
     });
     await check('manual settings, current id and rearmed alarm', async () => {
         const state = await getTabState(101);

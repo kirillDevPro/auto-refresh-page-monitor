@@ -128,6 +128,48 @@ await check('a reused id with idle preferences cannot block an active exact matc
     assert.equal(local.tab_3.refreshMode, 'hard');
 });
 
+await check('a reused id among duplicate addresses does not override tab position', async () => {
+    await save(1, 0, url, true);
+    await save(2, 1);
+    tabs.set(3, tab(3, 0));
+    tabs.set(1, tab(1, 1));
+    const startup = await import('../background/timerSession.js?duplicate-id');
+    startup.noteBrowserStartup();
+    await startup.ensureTimerSession();
+    assert.equal(local.tab_3.isPaused, true);
+    assert.equal(local.tab_1.isPaused, false);
+    assert.ok(!local.tab_2);
+});
+
+await check('a late startup batch participates before cleanup, subsequent visits do not', async () => {
+    await save(1, 0, url, true);
+    await save(2, 1, url + '-absent');
+    tabs.set(3, tab(3, 0, url + '-different'));
+    const { query } = chrome.tabs;
+    const initial = Promise.withResolvers();
+    chrome.tabs.query = async params => {
+        const snapshot = await query(params);
+        initial.resolve();
+        return snapshot;
+    };
+    try {
+        const prepare = await worker();
+        const ready = prepare();
+        await initial.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        tabs.set(4, tab(4, 1));
+        await chrome.tabs.onCreated.fire(tabs.get(4));
+        await ready;
+        assert.ok(local.tab_4?.isPaused);
+        tabs.set(5, tab(5, 2, url + '-absent'));
+        await chrome.tabs.onCreated.fire(tabs.get(5));
+        await prepare();
+        assert.ok(!local.tab_5 && !local.tab_2);
+    } finally {
+        chrome.tabs.query = query;
+    }
+});
+
 await check('disabling auto-restore leaves scheduled pauses but drops manual timers', async () => {
     await save(1, 0);
     await save(2, 1, url + '-rule', true);

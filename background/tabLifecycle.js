@@ -11,6 +11,7 @@ import { isTabNotFoundError } from './actionUtils.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName } from './constants.js';
 import { handleLoadStart } from './reload.js';
+import { restoredPageUrl } from './timerSession.js';
 
 // Injected from scheduler.js via initializeTabLifecycleHandlers — avoids a circular import.
 let applyScheduledRefreshIfNeededFunc;
@@ -117,7 +118,9 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
 
 /** Re-evaluate the URL and badge while preserving event order. */
 async function applyTabUpdate(tabId, changeInfo, tab) {
-    if (!tab?.url) return;
+    // A temporary blank document can complete before Chrome commits the
+    // restored web page. It must not invalidate that page's schedule or pause.
+    if (!tab?.url || restoredPageUrl(tab) !== tab.url) return;
     const complete = changeInfo.status === 'complete';
     // SPA navigation can change the URL without delivering a completion.
     if (complete || changeInfo.url) {

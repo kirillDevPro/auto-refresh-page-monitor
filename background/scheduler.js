@@ -15,7 +15,7 @@ import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { isRefreshInFlight } from './inFlightTabs.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
-import { ensureTimerSession, isRefreshableUrl, timerIdentity } from './timerSession.js';
+import { ensureTimerSession, isRefreshableUrl, restoredPageUrl, timerIdentity } from './timerSession.js';
 import { isTabNotFoundError } from './actionUtils.js';
 
 export { isRefreshableUrl };
@@ -61,7 +61,7 @@ export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, u
             if (isTabNotFoundError(error)) return;
             throw error;
         }
-        url = tab.url || tab.pendingUrl;
+        url = restoredPageUrl(tab);
     }
     // Keep the address current on SPA transitions and backfill legacy timers
     // on upgrade. Ordinary reloads and rule rechecks reuse the stored key.
@@ -269,7 +269,7 @@ async function reapplyTimers(startup) {
     let firstFailure;
     for (const tab of tabs) {
         if (startup && failedStartupTabs && !failedStartupTabs.has(tab.id)) continue;
-        const url = tab.url || tab.pendingUrl;
+        const url = restoredPageUrl(tab);
         if (tab.id && isRefreshableUrl(url)) {
             try {
                 await applyScheduledRefreshIfNeeded(tab.id, url, { startup, tab });

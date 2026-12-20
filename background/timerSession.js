@@ -25,12 +25,17 @@ export function isRefreshableUrl(url) {
     return typeof url === 'string' && /^https?:\/\//i.test(url);
 }
 
+/** Chrome can expose a restored page as about:blank before its first commit. */
+export function restoredPageUrl(tab) {
+    return isRefreshableUrl(tab?.url) ? tab.url : tab?.pendingUrl || tab?.url;
+}
+
 /**
  * Store an equality key for the complete address, including query and fragment,
  * without adding a copy of the page URL to each timer. Private tabs never move.
  */
 export async function timerIdentity(tab) {
-    const url = tab?.url || tab?.pendingUrl;
+    const url = restoredPageUrl(tab);
     if (tab?.incognito || !isRefreshableUrl(url)) return null;
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url));
     const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -75,7 +80,7 @@ function uniquePositions(items) {
  */
 function matchTimers(records, available) {
     const targets = groupByAddress(available);
-    const updates = {};
+    const matches = new Map();
     for (const [hash, timers] of groupByAddress(records)) {
         const tabs = targets.get(hash);
         if (!tabs) continue;
@@ -85,25 +90,14 @@ function matchTimers(records, available) {
         for (const timer of sources) {
             if (!timer) continue;
             const target = unique ? tabs[0] : destinations.get(timer.restore.index);
-            if (!target) continue;
-            const key = `tab_${target.id}`;
-            const restored = {
-                ...timer, alarmName: tabAlarmName(target.id), restore: target.restore, isAutoRefresh: false
-            };
-            delete restored.awaitingLoadStart;
-            updates[key] = restored;
-            updates[`${key}_remainingTime`] = restored.isPaused
-                ? (restored.remainingTimeOnPause ?? restored.interval) : restored.interval;
+            if (target) matches.set(timer.id, target);
         }
     }
-    return updates;
+    return matches;
 }
 
-/** Reconcile only the open tabs at startup. Future visits cannot revive old timers. */
-async function remapTimers() {
-    const { keys, states } = await readTimerRecords();
-    if (!keys.length) return;
-    if (!await ensureGlobalSettingsLoaded('timerSession')) throw new Error('Cannot restore timers without settings');
+/** Resolve addresses and positions before allowing any id-based shortcuts. */
+async function planRemap(keys, states) {
     const tabs = await chrome.tabs.query({});
     const expired = new Set(keys.map(key => Number(key.split('_')[1])));
     const available = [];
@@ -115,23 +109,80 @@ async function remapTimers() {
     const inPlaceUpgrade = upgrading && !browserStarted;
     for (const tab of candidates) {
         const existing = states[`tab_${tab.id}`];
-        const legacy = inPlaceUpgrade && existing?.restore === undefined;
-        const matches = tab.restore && (legacy || existing?.restore?.hash === tab.restore.hash);
-        if (existing?.isActive && matches && (manual || existing.isScheduled || inPlaceUpgrade)) {
+        const matches = tab.restore && (existing?.restore === undefined || existing.restore?.hash === tab.restore.hash);
+        if (inPlaceUpgrade && existing?.isActive && matches) {
             expired.delete(tab.id);
         } else if (tab.restore) {
             available.push(tab);
         }
     }
-    const records = Array.from(expired, id => states[`tab_${id}`])
-        .filter(state => state?.isActive && state.restore?.hash && (manual || state.isScheduled));
-    const updates = matchTimers(records, available);
+    const records = [];
+    for (const id of expired) {
+        const state = states[`tab_${id}`];
+        if (state?.isActive && state.restore?.hash && (manual || state.isScheduled)) {
+            records.push({ id, restore: state.restore });
+        }
+    }
+    const matches = matchTimers(records, available);
+    const updates = {};
+    for (const [sourceId, target] of matches) {
+        if (sourceId === target.id) {
+            expired.delete(sourceId);
+            continue;
+        }
+        const key = `tab_${target.id}`;
+        const restored = {
+            ...states[`tab_${sourceId}`], alarmName: tabAlarmName(target.id), restore: target.restore, isAutoRefresh: false
+        };
+        delete restored.awaitingLoadStart;
+        updates[key] = restored;
+        updates[`${key}_remainingTime`] = restored.isPaused
+            ? (restored.remainingTimeOnPause ?? restored.interval) : restored.interval;
+    }
     // Stopped timers keep their preferences on extension reload, but a reused
     // id must remain available for an exact match from a different source.
     for (const { id } of candidates) {
         const key = `tab_${id}`;
         if (states[key] && !states[key].isActive && !updates[key]) expired.delete(id);
     }
+    return { updates, expired, missing: matches.size < records.length };
+}
+
+/**
+ * Chrome may restore several windows in batches. Allow a short quiet period
+ * after the last tab creation, bounded so normal browsing cannot hold up
+ * controls indefinitely. An interrupted worker retries the uncommitted scan.
+ */
+function waitForStartupBatch() {
+    return new Promise(resolve => {
+        let quiet;
+        const limit = setTimeout(finish, 1000);
+        function created() {
+            clearTimeout(quiet);
+            quiet = setTimeout(finish, 200);
+        }
+        function finish() {
+            clearTimeout(quiet);
+            clearTimeout(limit);
+            chrome.tabs.onCreated.removeListener(created);
+            resolve();
+        }
+        chrome.tabs.onCreated.addListener(created);
+        created();
+    });
+}
+
+/** Reconcile only the open tabs at startup. Future visits cannot revive old timers. */
+async function remapTimers() {
+    const { keys, states } = await readTimerRecords();
+    if (!keys.length) return;
+    if (!await ensureGlobalSettingsLoaded('timerSession')) throw new Error('Cannot restore timers without settings');
+    let plan = await planRemap(keys, states);
+    if (plan.missing) {
+        await waitForStartupBatch();
+        plan = await planRemap(keys, states);
+    }
+    const { updates, expired } = plan;
     if (!expired.size) return;
     const obsolete = new Set();
     for (const id of expired) {
