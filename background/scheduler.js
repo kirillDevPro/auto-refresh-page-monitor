@@ -12,6 +12,7 @@ import { getGlobalAppSettings, loadGlobalSettings, isGlobalSettingsLoaded, ensur
 import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { updateIcon, ensureBadgeTimer, isTabClosed } from './iconController.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
+import { isTabInFlight, isReloadCancelled } from './inFlightTabs.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
 
@@ -115,9 +116,12 @@ export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, u
             const desiredPeriodic = safeInterval >= 60 && desiredJitterPercent === 0;
             const existingPeriodic = !!(existingAlarm && existingAlarm.periodInMinutes !== undefined);
             const alarmTypeStale = existingAlarm && existingPeriodic !== desiredPeriodic;
-            if (existingAlarm && currentTabSettings.interval === safeInterval && !jitterChanged && !alarmTypeStale) {
+            // Chrome removes a one-shot before dispatch. Installing a replacement
+            // ahead of its queued inspection would discard a genuine delivery.
+            const pendingFire = !existingAlarm && isTabInFlight(tabId) && !isReloadCancelled(tabId);
+            if ((existingAlarm || pendingFire) && currentTabSettings.interval === safeInterval && !jitterChanged && !alarmTypeStale) {
                 if (changed) await updateTabStorageAndState(tabId, next);
-                else await ensureBadgeTimer(tabId, currentTabSettings, existingAlarm);
+                else if (existingAlarm) await ensureBadgeTimer(tabId, currentTabSettings, existingAlarm);
                 return;
             }
             // Restore lost alarms or apply a changed interval or jitter setting.
@@ -222,7 +226,10 @@ export function urlMatchesAnyEnabledSchedule(url) {
 async function restoreManualTimer(tabId, url, settings) {
     const alarmName = tabAlarmName(tabId);
     settings.interval = clampInterval(settings.interval);
-    if (!settings.isPaused && !(await chrome.alarms.get(alarmName))) {
+    const alarm = !settings.isPaused && await chrome.alarms.get(alarmName);
+    // Let an active delivery own both its marker and the next deadline.
+    if (!settings.isPaused && isTabInFlight(tabId) && !isReloadCancelled(tabId)) return;
+    if (!settings.isPaused && !alarm) {
         await scheduleTabRefresh(alarmName, settings.interval, settings.jitterMode, {
             jitterPercent: settings.jitterPercent
         });

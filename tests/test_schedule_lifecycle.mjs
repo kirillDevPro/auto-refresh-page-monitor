@@ -1,6 +1,6 @@
 /** Integration checks for matching, pausing and removing active schedules. */
 import assert from 'node:assert/strict';
-import { tabs, alarms, local, sync, badges, reloads } from './fixtures/worker.mjs';
+import { tabs, alarms, local, sync, badges, reloads, fire } from './fixtures/worker.mjs';
 import { tabAlarmName, recoverAlarmName } from '../background/constants.js';
 import { initializeAlarmHandler } from '../background/alarmHandler.js';
 import { getTabState, initializeStateManagement } from '../background/state.js';
@@ -107,6 +107,41 @@ await check('deleting the last rule clears scheduled alarms and leaves manual ti
     assert.equal(local.tab_3_lastArmed, undefined);
     assert.ok((await getTabState(4)).isActive && alarms.has(tabAlarmName(4)));
 });
+
+for (const scheduled of [false, true]) {
+    await check('startup cannot replace a delivered one-shot, scheduled=' + scheduled, async () => {
+        const id = scheduled ? 12 : 11;
+        const name = tabAlarmName(id);
+        const key = 'tab_' + id;
+        local.globalLists.scheduledRefreshes = [{ ...rule, interval: 45 }];
+        tabs.set(id, { id, url });
+        local[key] = {
+            isActive: true, isScheduled: scheduled, isPaused: false, interval: 45,
+            alarmName: name, jitterMode: 'off', jitterPercent: 0, refreshMode: 'default', recoverMode: 'default'
+        };
+        local[key + '_lastArmed'] = Date.now() - 45000;
+        alarms.set(name, { name, scheduledTime: Date.now() });
+        const entered = Promise.withResolvers();
+        const resume = Promise.withResolvers();
+        const read = chrome.storage.local.get;
+        chrome.storage.local.get = async k => {
+            if (k === key) { entered.resolve(); await resume.promise; }
+            return read(k);
+        };
+        try {
+            const restore = reapplyTimersOnStartup();
+            await entered.promise;
+            const delivery = fire(id);
+            resume.resolve();
+            await Promise.all([restore, delivery]);
+            assert.equal(reloads.filter(event => event.id === id).length, 1);
+            assert.equal((await getTabState(id)).refreshCount, 1);
+            assert.ok(alarms.get(name).scheduledTime > Date.now());
+        } finally {
+            chrome.storage.local.get = read;
+        }
+    });
+}
 
 await check('unchanged rules restore missing badges without rewriting tab state', async () => {
     local.globalLists.scheduledRefreshes = Array.from({ length: 200 }, (_, i) =>
