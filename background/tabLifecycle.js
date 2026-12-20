@@ -56,7 +56,8 @@ async function handleTabRemoved(tabId, info) {
  * and any intervening controls finish updating it.
  * @param {number} tabId - The tab whose page completed.
  */
-const handleTabComplete = serializeTabUpdates(async tabId => {
+const handleTabComplete = serializeTabUpdates(async (tabId, reconciliation) => {
+    if (await reconciliation === false) return;
     if (isTabClosed(tabId)) return;
     const currentSettings = await getTabState(tabId);
 
@@ -125,13 +126,14 @@ async function applyTabUpdate(tabId, changeInfo, tab) {
     if (complete || changeInfo.url) {
         // Join the tab queue synchronously. A stop received while startup
         // is preparing storage must run after this earlier navigation.
-        const applied = await applyScheduledRefreshIfNeededFunc?.(tabId, tab.url, {
+        const reconciliation = applyScheduledRefreshIfNeededFunc?.(tabId, tab.url, {
             tab, urlChanged: !!changeInfo.url, navigation: complete ? 'tabComplete' : 'tabNavigation',
             verifySnapshot: !isTimerSessionReady()
         });
-        if (applied === false) return;
+        // Reserve both queue positions before yielding to a later resume.
+        if (complete) return handleTabComplete(tabId, reconciliation);
+        if (await reconciliation === false) return;
     }
-    if (complete) return handleTabComplete(tabId);
 
     const settings = await getTabState(tabId);
     if (settings.isActive) {

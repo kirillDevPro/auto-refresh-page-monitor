@@ -28,7 +28,7 @@ import { finishTimerRestore } from './timerSession.js';
 export async function clearTabAlarms(tabId, knownAlarmName) {
     cancelPendingReload(tabId);
     const canonical = tabAlarmName(tabId);
-    finishTimerRestore(canonical);
+    await finishTimerRestore(canonical);
     try {
         await chrome.alarms.clear(canonical);
     } catch (e) {
@@ -164,7 +164,7 @@ export async function scheduleTabRefresh(alarmName, intervalSeconds, jitterMode,
         initialDelaySeconds: delay,
         oneShot: percent > 0,
     });
-    finishTimerRestore(alarmName);
+    await finishTimerRestore(alarmName);
     return periodic;
 }
 

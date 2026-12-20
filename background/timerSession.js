@@ -7,6 +7,7 @@ import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js'
 import { cancelPendingReload, isRefreshInFlight } from './inFlightTabs.js';
 
 const SESSION_KEY = 'timerSessionReady';
+const PENDING_PREFIX = 'timerPending_';
 let preparation;
 let sessionReady = false;
 let upgrading = false;
@@ -20,8 +21,13 @@ export function pendingCountdown(alarmName) {
 }
 
 /** An armed or deliberately removed timer no longer needs its startup value. */
-export function finishTimerRestore(alarmName) {
-    pendingCountdowns.delete(alarmName);
+export async function finishTimerRestore(alarmName) {
+    if (!pendingCountdowns.delete(alarmName)) return;
+    try {
+        await chrome.storage.session.remove(PENDING_PREFIX + alarmName);
+    } catch (error) {
+        console.warn('Failed to clear the initial timer countdown:', error.message);
+    }
 }
 
 /** Ignore a delayed alarm queued for the previous occupant of a reused id. */
@@ -257,10 +263,18 @@ export function ensureTimerSession() {
     if (sessionReady || !chrome.storage.session) return;
     if (!preparation) {
         preparation = (async () => {
-            const session = await chrome.storage.session.get(SESSION_KEY);
+            // Session storage holds only the readiness flag and countdowns
+            // between transfer and the first arm. The worker may sleep here.
+            const session = await chrome.storage.session.get(null);
             if (!session[SESSION_KEY]) {
                 await remapTimers();
-                await chrome.storage.session.set({ [SESSION_KEY]: true });
+                const initial = { [SESSION_KEY]: true };
+                for (const [name, seconds] of pendingCountdowns) initial[PENDING_PREFIX + name] = seconds;
+                await chrome.storage.session.set(initial);
+            } else {
+                for (const [key, seconds] of Object.entries(session)) {
+                    if (key.startsWith(PENDING_PREFIX)) pendingCountdowns.set(key.slice(PENDING_PREFIX.length), seconds);
+                }
             }
             sessionReady = true;
         })().catch(error => {

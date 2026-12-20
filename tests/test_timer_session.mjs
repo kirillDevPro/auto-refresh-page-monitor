@@ -43,8 +43,9 @@ function restart() {
     badges.clear();
     const session = {};
     chrome.storage.session = {
-        async get(key) { return { [key]: session[key] }; },
-        async set(items) { Object.assign(session, items); }
+        async get() { return structuredClone(session); },
+        async set(items) { Object.assign(session, items); },
+        async remove(key) { delete session[key]; }
     };
     chrome.storage.local.getKeys = async () => Object.keys(local);
     return session;

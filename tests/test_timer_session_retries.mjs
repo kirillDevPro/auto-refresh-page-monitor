@@ -40,8 +40,9 @@ async function check(label, run) {
     storage.getKeys = async () => { reads++; return Object.keys(local); };
     session = {};
     chrome.storage.session = {
-        async get(key) { return { [key]: session[key] }; },
-        async set(items) { Object.assign(session, items); }
+        async get() { return structuredClone(session); },
+        async set(items) { Object.assign(session, items); },
+        async remove(key) { delete session[key]; }
     };
     try {
         await loadGlobalSettings();

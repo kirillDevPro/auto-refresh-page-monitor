@@ -13,7 +13,12 @@ import { clearBadgeTimer } from '../background/iconController.js';
 
 let command;
 chrome.commands = { onCommand: { addListener(fn) { command = fn; } } };
-chrome.storage.session = { async get() { return {}; }, async set() {} };
+const session = {};
+chrome.storage.session = {
+    async get() { return structuredClone(session); },
+    async set(items) { Object.assign(session, structuredClone(items)); },
+    async remove(key) { delete session[key]; }
+};
 initializeCommands();
 initializeStateManagement({ updateIconBadge: async () => {} });
 initializeTabLifecycleHandlers({ applyScheduledRefreshIfNeeded });
@@ -28,18 +33,19 @@ function popup(tabId) {
     return new Promise(resolve => chrome.runtime.onMessage.fire({ action: 'getTabState', tabId }, {}, resolve));
 }
 
-for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual', 'rule-fresh', 'same-pause', 'same-popup'].entries()) {
+for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual', 'rule-fresh', 'same-pause', 'same-popup', 'resume', 'rule-resume'].entries()) {
     const id = index + 20;
     const url = 'https://restore.example/' + path;
     const tab = { id, url, index, windowId: 1, status: 'complete' };
     tabs.set(id, tab);
     if (path === 'rule-fresh') continue;
-    const source = index >= 5 ? id : index + 1;
+    const source = path.startsWith('same-') ? id : index + 1;
     local['tab_' + source] = {
-        isActive: true, isPaused: false, isScheduled: path === 'rule-scheduled',
+        isActive: true, isPaused: path.endsWith('resume'), isScheduled: ['rule-scheduled', 'rule-resume'].includes(path),
         interval: index === 1 ? 45 : 600, jitterMode: 'off', alarmName: tabAlarmName(source),
         restore: await timerIdentity(tab)
     };
+    if (path.endsWith('resume')) local['tab_' + source].remainingTimeOnPause = 175;
     if (source === id) {
         local['tab_' + id + '_lastArmed'] = Date.now() - 15000;
         local['tab_' + id + '_remainingTime'] = 600;
@@ -60,6 +66,10 @@ async function check(label, run) {
 }
 
 try {
+    // The first worker is suspended between transfer and the initial arm.
+    const first = await import('../background/timerSession.js?prior-worker');
+    await first.ensureTimerSession();
+    assert.ok(session.timerSessionReady && !alarms.size);
     const set = chrome.storage.local.set;
     chrome.storage.local.set = data => {
         if (data.tab_21_lastArmed) throw new Error('test stamp failure');
@@ -67,12 +77,21 @@ try {
     };
     const startup = reapplyTimersOnStartup();
     const earlier = chrome.tabs.onUpdated.fire(22, { status: 'complete' }, tabs.get(22));
+    const completions = [27, 28].map(id => chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tabs.get(id)));
     const [early, same] = await Promise.all([
         popup(21), popup(26), command('toggle-pause', tabs.get(20)), command('toggle-pause', tabs.get(25)),
-        command('toggle-refresh', tabs.get(22)), command('toggle-refresh', tabs.get(23))
+        command('toggle-refresh', tabs.get(22)), command('toggle-refresh', tabs.get(23)),
+        command('toggle-pause', tabs.get(27)), command('toggle-pause', tabs.get(28))
     ]);
-    await Promise.all([startup, earlier]);
+    await Promise.all([startup, earlier, ...completions]);
     chrome.storage.local.set = set;
+    assert.deepEqual(session, { timerSessionReady: true }, 'all initial deadlines were consumed or cancelled');
+    for (const id of [27, 28]) {
+        await check('an earlier completion cannot reset the resumed delay on ' + id, async () => {
+            assert.equal((await popup(id)).remainingTimeForPopup, 175);
+            assert.equal(alarms.get(tabAlarmName(id)).periodInMinutes, 10);
+        });
+    }
     await check('a previous browser session cannot suppress a new occupant of a reused id', () => {
         assert.ok(local.tab_24.isScheduled && alarms.has(tabAlarmName(24)));
     });
