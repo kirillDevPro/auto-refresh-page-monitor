@@ -6,6 +6,7 @@ import { initializeScheduledRefreshesUI, refreshAfterMutation } from '../setting
 
 reset();
 const list = new Element();
+document.createTextNode = textContent => ({ textContent });
 const counter = new Element();
 let info;
 list.parentNode = { insertBefore(node) { info = node; } };
@@ -80,7 +81,30 @@ await check('count and thresholds update synchronously without a timer', async (
         assert.equal(counter.classes.has('danger'), n >= 270);
     }
 });
-await check('a list change from another page cannot leave a stale toggle', async () => {
+await check('a stale toggle cannot change a different URL under a reused id', async () => {
+    await reload(rules(1, 'original.test'));
+    const toggle = list.children[0].children[1].children[0];
+    local.globalLists.scheduledRefreshes = rules(1, 'replacement.test');
+    await toggle.click();
+    assert.equal(local.globalLists.scheduledRefreshes[0].enabled, true);
+    assert.equal(firstUrl(), 'replacement.test/0');
+});
+await check('highlights operate on raw text, never on a generated HTML entity', async () => {
+    const url = 'example.test/?a=1&b=<sample>';
+    await reload([{ ...rules(1)[0], url }]);
+    filter('amp');
+    const parts = list.children[0].children[0].children[0].children;
+    assert.equal(parts.map(node => node.textContent).join(''), url);
+    assert.equal(parts.filter(node => node.textContent === 'amp').length, 2);
+    filter('');
+});
+await check('two clicks on the same visible Disable action do not turn the rule back on', async () => {
+    await reload(rules(1, 'same.test'));
+    const disable = list.children[0].children[1].children[0];
+    await Promise.all([disable.click(), disable.click()]);
+    assert.equal(local.globalLists.scheduledRefreshes[0].enabled, false);
+});
+await check('a current toggle still updates the intended rule', async () => {
     await reload(rules(1, 'current.test'));
     const toggle = list.children[0].children[1].children[0];
     await toggle.click();

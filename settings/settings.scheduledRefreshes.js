@@ -12,7 +12,6 @@ import { openScheduleModal } from './scheduleModal.js';
 import { refreshModeLabel } from './refreshModes.js';
 import { jitterModeLabel } from './jitterModes.js';
 import { recoverModeLabel } from './recoverModes.js';
-import { escapeHtml } from './htmlUtils.js';
 import { normalizeUrl, schedulePatternsOverlap, isValidSchedulePattern, isValidScheduleInterval } from './scheduleUtils.js';
 
 /**
@@ -171,16 +170,25 @@ function validateScheduleData(data, excludeId, list = getGlobalSettings('schedul
     return null;
 }
 
-/** Another options page may have changed the list since the dialog validated its fields. */
-function saveRule(data, id = null) {
-    return saveScheduledRefreshes(rules => {
-        const existing = id === null ? null : rules.find(item => item.id === id);
-        if (id !== null && !existing) {
+/** Imports can reuse an id while an older row or dialog is still on screen. */
+async function changeRule(original, change) {
+    const saved = await saveScheduledRefreshes(rules => {
+        const existing = original && rules.find(item => item.id === original.id && item.url === original.url);
+        if (original && !existing) {
             showToast(t('settings_save_error'), 'error');
             return null;
         }
+        return change(rules, existing);
+    });
+    if (saved && !original) currentSchedulePage = 1;
+    refreshAfterMutation();
+}
+
+/** Another options page may have changed the list since the dialog validated its fields. */
+function saveRule(data, original = null) {
+    return changeRule(original, (rules, existing) => {
         const candidate = { ...existing, ...data };
-        const error = validateScheduleData(candidate, id, rules);
+        const error = validateScheduleData(candidate, original?.id, rules);
         if (error) {
             showToast(error, 'error');
             return null;
@@ -207,24 +215,17 @@ async function openAddScheduleModal() {
     });
     if (!result) return;
 
-    if (await saveRule(result)) {
-        currentSchedulePage = 1;
-        refreshAfterMutation();
-    }
+    await saveRule(result);
 }
 
 /**
  * Open the schedule modal in edit mode for the rule with the given id; on confirm,
  * merge the edited url/interval/enabled/refreshMode/jitterMode/recoverMode back into the existing
  * rule, persist+apply, and re-render. No-op if the id is not found.
- * @param {string} id - The id of the scheduled-refresh rule to edit.
+ * @param {object} item - The scheduled-refresh rule as displayed.
  * @returns {Promise<void>}
  */
-async function openEditScheduleModal(id) {
-    const currentSettings = getGlobalSettings();
-    const item = (currentSettings.scheduledRefreshes || []).find(i => i.id === id);
-    if (!item) return;
-
+async function openEditScheduleModal(item) {
     const initial = {
         url: item.url,
         interval: item.interval,
@@ -236,15 +237,13 @@ async function openEditScheduleModal(id) {
     const result = await openScheduleModal({
         isEdit: true,
         initial,
-        validate: (data) => validateScheduleData(data, id),
+        validate: (data) => validateScheduleData(data, item.id),
     });
     if (!result) return;
 
     // Keep unrelated fields changed in another page while this dialog was open.
     const changes = Object.fromEntries(Object.entries(result).filter(([key, value]) => initial[key] !== value));
-    if (Object.keys(changes).length && await saveRule(changes, id)) {
-        refreshAfterMutation();
-    }
+    if (Object.keys(changes).length) await saveRule(changes, item);
 }
 
 /**
@@ -352,6 +351,7 @@ function renderScheduledRefreshes() {
     const endIndex = Math.min(startIndex + schedulesPerPage, displayTotal);
     const pageSchedules = displaySchedules.slice(startIndex, endIndex);
 
+    const highlight = currentSearchQuery && new RegExp(`(${currentSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
     pageSchedules.forEach(item => {
         const li = document.createElement('li');
         li.dataset.id = item.id;
@@ -360,21 +360,23 @@ function renderScheduledRefreshes() {
 
         const intervalText = formatIntervalLong(item.interval);
 
-        // Escape the URL first, then highlight the matched text on the already-safe
-        // string. This way a user-supplied URL cannot inject HTML (XSS), and <mark> is
-        // added only by our own code on top of the escaped text.
-        const safeUrl = escapeHtml(item.url);
-        let displayUrl = safeUrl;
-        if (currentSearchQuery) {
-            const safeQuery = escapeHtml(currentSearchQuery);
-            const regex = new RegExp(`(${safeQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-            displayUrl = safeUrl.replace(regex, '<mark>$1</mark>');
-        }
-
+        // Match the original URL and use text nodes even for HTML-like fragments.
         const urlDiv = document.createElement('div');
         urlDiv.className = 'url';
-        urlDiv.title = item.url;  // Auto-escaped: property assignment, not HTML parsing
-        urlDiv.innerHTML = displayUrl;  // escaped text + our own <mark> only
+        urlDiv.title = item.url;
+        if (highlight) {
+            item.url.split(highlight).forEach((part, index) => {
+                if (index % 2 === 0) {
+                    urlDiv.appendChild(document.createTextNode(part));
+                } else {
+                    const mark = document.createElement('mark');
+                    mark.textContent = part;
+                    urlDiv.appendChild(mark);
+                }
+            });
+        } else {
+            urlDiv.textContent = item.url;
+        }
 
         const metaDiv = document.createElement('div');
         metaDiv.className = 'meta';
@@ -415,15 +417,15 @@ function renderScheduledRefreshes() {
         const toggleButton = document.createElement('button');
         toggleButton.textContent = item.enabled ? t('disable') : t('enable');
         toggleButton.className = 'toggle-scheduled-item';
-        toggleButton.addEventListener('click', () => toggleScheduledItem(item.id));
+        toggleButton.addEventListener('click', () => toggleScheduledItem(item));
         const editButton = document.createElement('button');
         editButton.textContent = t('edit');
         editButton.className = 'edit-scheduled-item';
-        editButton.addEventListener('click', () => openEditScheduleModal(item.id));
+        editButton.addEventListener('click', () => openEditScheduleModal(item));
         const deleteButton = document.createElement('button');
         deleteButton.textContent = t('delete');
         deleteButton.className = 'delete-scheduled-item';
-        deleteButton.addEventListener('click', () => deleteScheduledItem(item.id));
+        deleteButton.addEventListener('click', () => deleteScheduledItem(item));
         actionsDiv.appendChild(toggleButton);
         actionsDiv.appendChild(editButton);
         actionsDiv.appendChild(deleteButton);
@@ -452,32 +454,27 @@ export function refreshAfterMutation() {
 }
 
 /**
- * Toggle the enabled state of the rule with the given id, persist+apply, then reconcile the view.
- * No-op if the id is not found.
- * @param {string} id - The id of the scheduled-refresh rule to toggle.
+ * Apply the visible Enable or Disable action even if another page already did so.
+ * @param {object} item - The scheduled-refresh rule as displayed.
  * @returns {Promise<void>}
  */
-async function toggleScheduledItem(id) {
-    if (await saveScheduledRefreshes(rules => rules.map(rule =>
-        rule.id === id ? { ...rule, enabled: !rule.enabled } : rule))) {
-        refreshAfterMutation();
-    }
+function toggleScheduledItem(item) {
+    return changeRule(item, (rules, current) => rules.map(rule =>
+        rule === current ? { ...rule, enabled: !item.enabled } : rule));
 }
 
 /**
  * Ask for confirmation, then delete the rule with the given id and reconcile the view if confirmed.
- * @param {string} id - The id of the scheduled-refresh rule to delete.
+ * @param {object} item - The scheduled-refresh rule as displayed.
  * @returns {Promise<void>}
  */
-async function deleteScheduledItem(id) {
+async function deleteScheduledItem(item) {
     const confirmed = await showConfirm(
         t('delete_schedule_confirm'),
         t('delete_schedule_title'),
         { type: 'danger', confirmText: t('delete'), cancelText: t('cancel') }
     );
-    if (confirmed && await saveScheduledRefreshes(rules => rules.filter(rule => rule.id !== id))) {
-        refreshAfterMutation();
-    }
+    if (confirmed) await changeRule(item, (rules, current) => rules.filter(rule => rule !== current));
 }
 
 /**

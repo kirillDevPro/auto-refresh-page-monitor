@@ -276,8 +276,12 @@ async function persistSettings(patch, editRules) {
         if (editRules || Object.keys(localPatch).length) {
             previousLists = await readLists(prefs);
             if (editRules) {
-                localPatch.scheduledRefreshes = editRules(editableRules(previousLists.scheduledRefreshes));
-                if (!localPatch.scheduledRefreshes) return false;
+                const current = editableRules(previousLists.scheduledRefreshes);
+                localPatch.scheduledRefreshes = editRules(current);
+                if (!localPatch.scheduledRefreshes) {
+                    globalSettings = { ...globalSettings, scheduledRefreshes: current };
+                    return false;
+                }
             }
             lists = { ...pickKeys(DEFAULTS, LOCAL_KEYS), ...previousLists, ...localPatch };
             await chrome.storage.local.set({ globalLists: lists });
