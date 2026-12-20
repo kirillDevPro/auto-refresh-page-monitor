@@ -124,6 +124,17 @@ await check('two quick edits stay ordered across a storage reload', async () => 
     assert.equal(restore.checked, false);
 });
 
+await check('a mixed save migrates missing fields before freeing sync quota', async () => {
+    local.globalLists = { scheduledRefreshes: [] };
+    sync.globalSettings.blacklist = ['private[.]example'];
+    sync.globalSettings.scheduledRefreshes = [{ id: 'old', url: 'old.test' }];
+    assert.ok(await saveAndApplyGlobalSettings({ theme: 'light', whitelist: ['example'] }));
+    assert.deepEqual(local.globalLists, {
+        scheduledRefreshes: [], whitelist: ['example'], blacklist: ['private[.]example']
+    });
+    assert.equal(sync.globalSettings.blacklist, undefined);
+});
+
 await check('a mixed save rolls back local lists if the sync write fails', async () => {
     chrome.storage.sync.set = fail;
     const result = await saveAndApplyGlobalSettings({ theme: 'light', blacklist: ['new'] });

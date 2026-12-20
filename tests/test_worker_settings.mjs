@@ -143,6 +143,36 @@ await check('a completed local save wins when a legacy sync copy still exists', 
     assert.deepEqual(getGlobalAppSettings().blacklist, ['current']);
 });
 
+for (const optionsFirst of [true, false]) {
+    await check('fill only missing legacy keys, options first=' + optionsFirst, async () => {
+        const options = await import('../settings/settings.global.js');
+        globalThis.document = { body: { classList: { toggle() {} } } };
+        local.globalLists = { blacklist: ['current'], scheduledRefreshes: [] };
+        sync.globalSettings = {
+            theme: 'dark', blacklist: ['obsolete'], whitelist: ['protected.test'],
+            scheduledRefreshes: [{ id: 'removed', url: 'old.test', enabled: true, interval: 60 }]
+        };
+        if (optionsFirst) {
+            await options.loadGlobalSettings();
+            assert.deepEqual(options.getGlobalSettings('whitelist'), ['protected.test']);
+            assert.deepEqual(options.getGlobalSettings('scheduledRefreshes'), []);
+            chrome.runtime.sendMessage = async () => ({ status: 'ok' });
+            try {
+                assert.ok(await options.saveAndApplyGlobalSettings({ blacklist: ['updated'] }));
+            } finally {
+                delete chrome.runtime.sendMessage;
+            }
+        }
+        await loadGlobalSettings();
+        await options.loadGlobalSettings();
+        assert.deepEqual(options.getGlobalSettings('whitelist'), ['protected.test']);
+        assert.deepEqual(getGlobalAppSettings().whitelist, ['protected.test']);
+        assert.deepEqual(local.globalLists.blacklist, [optionsFirst ? 'updated' : 'current']);
+        assert.deepEqual(local.globalLists.scheduledRefreshes, []);
+        assert.deepEqual(sync.globalSettings, { theme: 'dark' });
+    });
+}
+
 await check('a stale migration cannot overwrite either half of a concurrent save', async () => {
     delete local.globalLists;
     sync.globalSettings = { whitelist: ['legacy'], theme: 'dark' };

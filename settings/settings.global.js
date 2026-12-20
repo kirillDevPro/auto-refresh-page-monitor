@@ -142,7 +142,7 @@ async function readAndApplyGlobalSettings(
         chrome.storage.local.get('globalLists')
     ]));
     const syncPart = syncData.globalSettings || {};
-    const listsPart = localData.globalLists || pickKeys(syncPart, LOCAL_KEYS);
+    const listsPart = { ...pickKeys(syncPart, LOCAL_KEYS), ...localData.globalLists };
     globalSettings = {
         ...DEFAULTS,
         ...pickKeys(syncPart, SYNC_KEYS),     // Synced prefs
@@ -245,9 +245,9 @@ export function saveScheduledRefreshes(edit) {
 /** Read the local lists, falling back to the legacy sync copy until migration. */
 async function readLists(prefs) {
     const { globalLists } = await chrome.storage.local.get('globalLists');
-    if (globalLists) return globalLists;
+    if (globalLists && LOCAL_KEYS.every(key => Object.hasOwn(globalLists, key))) return globalLists;
     const source = prefs ?? (await chrome.storage.sync.get('globalSettings')).globalSettings;
-    return pickKeys(source || {}, LOCAL_KEYS);
+    return { ...pickKeys(source || {}, LOCAL_KEYS), ...globalLists };
 }
 
 /** Storage can reorder object keys, but list order and primitive types matter. */

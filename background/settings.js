@@ -116,9 +116,11 @@ async function readGlobalSettings() {
         // with legacy values or discard the only copy of an unmigrated list.
         const legacyLists = pickKeys(syncPart, LOCAL_KEYS);
         if (Object.keys(legacyLists).length && !LOCAL_KEYS.some(key => key in changesDuringLoad)) {
-            if (!localData.globalLists) {
-                await chrome.storage.local.set({ globalLists: legacyLists });
-                localData.globalLists = legacyLists;
+            const stored = localData.globalLists || {};
+            if (Object.keys(legacyLists).some(key => !Object.hasOwn(stored, key))) {
+                const merged = { ...legacyLists, ...stored };
+                await chrome.storage.local.set({ globalLists: merged });
+                localData.globalLists = merged;
             }
             const migrated = Object.keys(legacyLists).filter(key => Array.isArray(localData.globalLists[key]));
             if (migrated.length && !SYNC_KEYS.some(key => key in changesDuringLoad)) {
