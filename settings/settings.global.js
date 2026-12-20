@@ -5,7 +5,7 @@
  * resolves the display theme, populates language choices, and wires controls for sound, auto-restore,
  * cache bypass, interval jitter, auto-recovery, smart pause, and language.
  */
-import { setLanguage, getCurrentLanguage, showLanguageChangeNotification, getAvailableLanguages, t } from './chromeI18n.js';
+import { setLanguage, getCurrentLanguage, showLanguageChangeNotification, isSupportedLanguage, t } from './chromeI18n.js';
 import { showToast } from './modal.js';
 import { confirmAndRequestWebNavigation, hasWebNavigationPermission } from './permissions.js';
 
@@ -63,6 +63,11 @@ function pickKeys(obj, keys) {
     return out;
 }
 
+/** Reuse the storage partition for partial profile imports and edits. */
+export function pickGlobalSettings(source) {
+    return pickKeys(source, [...SYNC_KEYS, ...LOCAL_KEYS]);
+}
+
 /**
  * Resolve the effective display theme. 'auto' follows the OS color scheme
  * (prefers-color-scheme); 'light'/'dark' are returned as-is.
@@ -76,40 +81,6 @@ function resolveTheme(theme) {
         return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
     return theme;
-}
-
-// --- DOM Elements (passed as arguments or direct access if module handles them) ---
-// These will be passed to functions that need them from settings.js initially
-
-// --- Populate Language Select ---
-/**
- * Fill a language <select> with the available interface languages, preserving
- * the currently selected value across the rebuild. No-op if the element is null.
- * @param {HTMLSelectElement|null} languageSelect
- * @returns {void}
- */
-function populateLanguageSelect(languageSelect) {
-    if (!languageSelect) return;
-
-    // Save the currently selected language
-    const currentValue = languageSelect.value;
-
-    // Clear the existing options
-    languageSelect.innerHTML = '';
-
-    // Get the available languages and create the options
-    const availableLanguages = getAvailableLanguages();
-    availableLanguages.forEach(lang => {
-        const option = document.createElement('option');
-        option.value = lang.code;
-        option.textContent = lang.name;
-        languageSelect.appendChild(option);
-    });
-    
-    // Restore the selected language
-    if (currentValue) {
-        languageSelect.value = currentValue;
-    }
 }
 
 /** Serialize storage reads with edits so a late read cannot revert a save. */
@@ -169,6 +140,7 @@ async function readAndApplyGlobalSettings(
     globalSettings = {
         ...DEFAULTS,
         ...pickKeys(syncPart, SYNC_KEYS),     // Synced prefs
+        language: isSupportedLanguage(syncPart.language) ? syncPart.language : null,
         // Ensure arrays are always arrays even if loaded data is missing them
         whitelist: Array.isArray(listsPart.whitelist) ? listsPart.whitelist.filter(s => typeof s === 'string') : [],
         blacklist: Array.isArray(listsPart.blacklist) ? listsPart.blacklist.filter(s => typeof s === 'string') : [],
@@ -237,7 +209,7 @@ async function readAndApplyGlobalSettings(
     
     // Populate the language dropdown and set the selected language
     if (languageSelect) {
-        populateLanguageSelect(languageSelect);
+        await setLanguage(globalSettings.language);
         const savedLanguage = globalSettings.language || getCurrentLanguage();
         languageSelect.value = savedLanguage;
     }
@@ -253,7 +225,7 @@ async function readAndApplyGlobalSettings(
  * @returns {Promise<boolean>} True after all required writes succeed.
  */
 export function saveAndApplyGlobalSettings(changes) {
-    const patch = structuredClone(pickKeys(changes, [...SYNC_KEYS, ...LOCAL_KEYS]));
+    const patch = structuredClone(pickGlobalSettings(changes));
     return enqueueSettings(() => persistSettings(patch));
 }
 

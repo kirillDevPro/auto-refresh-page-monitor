@@ -1,61 +1,91 @@
-/**
- * Wires settings-profile export and import controls.
- *
- * Export downloads the in-memory global settings as JSON. Import parses a selected JSON file,
- * validates it contains at least one recognized settings key (including pauseWhileActiveEnabled),
- * merges it over current settings, downgrades recovery settings when webNavigation is absent,
- * persists the result, and reloads the settings UI.
- */
-import { getGlobalSettings, saveAndApplyGlobalSettings, loadGlobalSettings } from './settings.global.js';
+/** Validate settings profiles before changing either store or the live UI. */
+import { getGlobalSettings, pickGlobalSettings, saveAndApplyGlobalSettings } from './settings.global.js';
 import { showToast } from './modal.js';
-import { t } from './chromeI18n.js';
+import { isSupportedLanguage, t } from './chromeI18n.js';
 import { hasWebNavigationPermission } from './permissions.js';
+import { isValidSchedulePattern, isValidScheduleInterval } from './scheduleUtils.js';
+import { MAX_SCHEDULES } from './settings.scheduledRefreshes.js';
+import { REFRESH_MODES } from './refreshModes.js';
+import { JITTER_MODES } from './jitterModes.js';
+import { RECOVER_MODES } from './recoverModes.js';
 
-/**
- * Wire click/change listeners for the settings-profile export and import controls.
- * Export serializes the current global settings object to a downloaded JSON file.
- * Import reads the selected file, JSON-parses it, accepts it only if it contains at
- * least one recognized settings key, including pauseWhileActiveEnabled, merges it over the current settings (imported
- * values win), saves and applies via saveAndApplyGlobalSettings, then re-runs
- * loadGlobalSettings so all passed-in UI controls reflect the new values; the file
- * input is reset afterward. Invalid or unparseable input shows an error toast.
- * @param {HTMLElement|null} exportProfilesButton - Button that triggers export.
- * @param {HTMLElement|null} importProfilesButton - Button that opens the file picker.
- * @param {HTMLInputElement|null} importProfilesInput - Hidden file input the import reads from.
- * @param {HTMLSelectElement} themeSelect - Theme control, refreshed after import.
- * @param {HTMLInputElement} globalSoundNotificationCheckbox - Sound toggle, refreshed after import.
- * @param {HTMLInputElement} autoRestoreTimersCheckbox - Auto-restore-timers toggle, refreshed after import.
- * @param {HTMLInputElement} bypassCacheOnRefreshCheckbox - Bypass-cache toggle, refreshed after import.
- * @param {HTMLTextAreaElement} whitelistUrlsTextarea - Whitelist patterns, refreshed after import.
- * @param {HTMLTextAreaElement} blacklistUrlsTextarea - Blacklist patterns, refreshed after import.
- * @param {Function} renderScheduledRefreshesFunc - Re-renders the scheduled-refresh list after import.
- * @param {Function} loadActivityLogFunc - Reloads the activity log after import.
- * @param {HTMLSelectElement|null} [languageSelect=null] - Language control, refreshed after import.
- * @param {HTMLInputElement|null} [intervalJitterEnabledCheckbox=null] - Global jitter toggle, refreshed after import.
- * @param {HTMLElement|null} [intervalJitterPercentButtons=null] - Jitter-percent buttons, refreshed after import.
- * @param {HTMLInputElement|null} [autoRecoverEnabledCheckbox=null] - Global auto-recovery toggle, refreshed after import.
- * @param {HTMLInputElement|null} [pauseWhileActiveEnabledCheckbox=null] - Global smart-pause toggle, refreshed after import.
- * @returns {void}
- */
-export function setupProfileHandlers(
-    exportProfilesButton,
-    importProfilesButton,
-    importProfilesInput,
-    // For re-loading settings after import
-    themeSelect,
-    globalSoundNotificationCheckbox,
-    autoRestoreTimersCheckbox,
-    bypassCacheOnRefreshCheckbox,
-    whitelistUrlsTextarea,
-    blacklistUrlsTextarea,
-    renderScheduledRefreshesFunc,
-    loadActivityLogFunc,
-    languageSelect = null,
-    intervalJitterEnabledCheckbox = null,
-    intervalJitterPercentButtons = null,
-    autoRecoverEnabledCheckbox = null,
-    pauseWhileActiveEnabledCheckbox = null
-) {
+/** Percentages may be fractional for a saved interval range. */
+function isPercent(value) {
+    return Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+/** Older exports may omit individual mode settings, which inherit global defaults. */
+function validRules(rules) {
+    if (!Array.isArray(rules) || rules.length > MAX_SCHEDULES) return false;
+    const ids = new Set();
+    for (const rule of rules) {
+        if (typeof rule?.id !== 'string' || !rule.id.trim() || ids.has(rule.id)) return false;
+        ids.add(rule.id);
+        if (!isValidSchedulePattern(rule.url) || !isValidScheduleInterval(rule.interval) ||
+            typeof rule.enabled !== 'boolean') return false;
+        if (rule.jitterPercent !== undefined && !isPercent(rule.jitterPercent)) return false;
+        for (const [key, modes] of [['refreshMode', REFRESH_MODES], ['jitterMode', JITTER_MODES], ['recoverMode', RECOVER_MODES]]) {
+            if (rule[key] !== undefined && !modes.some(mode => mode.value === rule[key])) return false;
+        }
+    }
+    return true;
+}
+
+/** Accept only one nonempty, compilable expression per URL-filter entry. */
+function validFilter(pattern) {
+    if (typeof pattern !== 'string' || !pattern.trim() || /[\r\n]/.test(pattern)) return false;
+    try {
+        new RegExp(pattern);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Ignore unknown top-level fields, but reject an invalid known field atomically. */
+function readProfile(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const profile = pickGlobalSettings(data);
+    if (!Object.keys(profile).length) return null;
+    for (const [key, value] of Object.entries(profile)) {
+        switch (key) {
+            case 'theme':
+                if (!['auto', 'light', 'dark'].includes(value)) return null;
+                break;
+            case 'language':
+                if (value !== null && !isSupportedLanguage(value)) return null;
+                break;
+            case 'intervalJitterPercent':
+                if (!isPercent(value)) return null;
+                break;
+            case 'whitelist':
+            case 'blacklist':
+                if (!Array.isArray(value) || !value.every(validFilter)) return null;
+                break;
+            case 'scheduledRefreshes':
+                if (!validRules(value)) return null;
+                break;
+            default:
+                if (typeof value !== 'boolean') return null;
+        }
+    }
+    return profile;
+}
+
+/** Import has no user gesture for a permission prompt. Only adjust imported fields. */
+async function restrictImportedRecovery(profile) {
+    const rules = profile.scheduledRefreshes || [];
+    if (!profile.autoRecoverEnabled && !rules.some(rule => rule.recoverMode === 'on')) return false;
+    if (await hasWebNavigationPermission()) return false;
+    if (profile.autoRecoverEnabled) profile.autoRecoverEnabled = false;
+    for (const rule of rules) {
+        if (rule.recoverMode === 'on') rule.recoverMode = 'off';
+    }
+    return true;
+}
+
+/** Export a snapshot, or apply a valid partial profile and refresh the options page. */
+export function setupProfileHandlers(exportProfilesButton, importProfilesButton, importProfilesInput, reloadSettings) {
     if (exportProfilesButton) {
         exportProfilesButton.addEventListener('click', () => {
             const content = JSON.stringify(getGlobalSettings(), null, 2);
@@ -72,61 +102,31 @@ export function setupProfileHandlers(
         });
     }
 
-    if (importProfilesButton && importProfilesInput) {
-        importProfilesButton.addEventListener('click', () => importProfilesInput.click());
-        importProfilesInput.addEventListener('change', (event) => {
-            const file = event.target.files[0];
-            if (file) {
-                const reader = new FileReader();
-                reader.onload = async (e) => {
-                    try {
-                        const imported = JSON.parse(e.target.result);
-                        // Basic validation for the imported structure: accept files that contain at least
-                        // one known global-settings key, including the smart-pause toggle.
-                        if (imported && (imported.theme !== undefined || imported.language !== undefined || imported.whitelist !== undefined || imported.scheduledRefreshes !== undefined || imported.blacklist !== undefined || imported.defaultSoundEnabled !== undefined || imported.intervalJitterEnabled !== undefined || imported.autoRecoverEnabled !== undefined || imported.pauseWhileActiveEnabled !== undefined)) {
-                            // Auto-recovery needs the optional webNavigation permission, which cannot be
-                            // requested from this async file-load callback because there is no live user
-                            // gesture. If it is not granted, downgrade imported recovery-on settings so the
-                            // UI never shows an enabled recovery state that would silently do nothing.
-                            let recoveryDowngraded = false;
-                            if (!(await hasWebNavigationPermission())) {
-                                if (imported.autoRecoverEnabled) { imported.autoRecoverEnabled = false; recoveryDowngraded = true; }
-                                if (Array.isArray(imported.scheduledRefreshes)) {
-                                    for (const rule of imported.scheduledRefreshes) {
-                                        if (rule && rule.recoverMode === 'on') { rule.recoverMode = 'off'; recoveryDowngraded = true; }
-                                    }
-                                }
-                            }
-                            if (!await saveAndApplyGlobalSettings(imported)) return;
-                            // Reload all settings to reflect changes in UI from all modules
-                            await loadGlobalSettings(
-                                themeSelect,
-                                globalSoundNotificationCheckbox,
-                                autoRestoreTimersCheckbox,
-                                bypassCacheOnRefreshCheckbox,
-                                whitelistUrlsTextarea,
-                                blacklistUrlsTextarea,
-                                renderScheduledRefreshesFunc,
-                                loadActivityLogFunc,
-                                languageSelect,
-                                intervalJitterEnabledCheckbox,
-                                intervalJitterPercentButtons,
-                                autoRecoverEnabledCheckbox,
-                                pauseWhileActiveEnabledCheckbox
-                            );
-                            showToast(t('profile_imported'), 'success');
-                            if (recoveryDowngraded) showToast(t('recover_permission_denied'), 'info');
-                        } else {
-                            showToast(t('profile_invalid'), 'error');
-                        }
-                    } catch (error) {
-                        console.error('Error importing settings:', error);
-                        showToast(t('profile_import_error'), 'error');
-                    }
-                };
-                reader.readAsText(file);
-                importProfilesInput.value = ''; // Reset file input
+    if (!importProfilesButton || !importProfilesInput) return;
+    importProfilesButton.addEventListener('click', () => importProfilesInput.click());
+    importProfilesInput.addEventListener('change', (event) => {
+        const file = event.target.files[0];
+        if (!file) return;
+        importProfilesInput.value = '';
+        const reader = new FileReader();
+        reader.onerror = () => showToast(t('profile_import_error'), 'error');
+        reader.onload = async (e) => {
+            try {
+                const profile = readProfile(JSON.parse(e.target.result));
+                if (!profile) {
+                    showToast(t('profile_invalid'), 'error');
+                    return;
+                }
+                const downgraded = await restrictImportedRecovery(profile);
+                if (!await saveAndApplyGlobalSettings(profile)) return;
+                await reloadSettings();
+                showToast(t('profile_imported'), 'success');
+                if (downgraded) showToast(t('recover_permission_denied'), 'info');
+            } catch (error) {
+                console.error('Error importing settings:', error);
+                showToast(t('profile_import_error'), 'error');
             }
-        });
-    }
+        };
+        reader.readAsText(file);
+    });
 }

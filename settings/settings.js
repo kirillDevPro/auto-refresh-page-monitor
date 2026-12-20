@@ -22,7 +22,6 @@ import { initializeStatisticsUI } from './settings.statistics.js';
 import { setupProfileHandlers } from './settings.profiles.js';
 import { initializeActivityLogUI, loadActivityLog } from './settings.activityLog.js';
 import { initializeShortcutsUI } from './settings.shortcuts.js';
-import { initializeI18n } from './chromeI18n.js';
 
 /**
  * Initialize the options page once its DOM is available.
@@ -62,6 +61,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const clearLogButton = document.getElementById('clear-log');
     const logContainer = document.getElementById('log-container');
 
+    const reloadSettings = () => loadGlobalSettings(
+        themeSelect, globalSoundNotificationCheckbox, autoRestoreTimersCheckbox, bypassCacheOnRefreshCheckbox,
+        whitelistUrlsTextarea, blacklistUrlsTextarea,
+        renderScheduledRefreshes, loadActivityLog, languageSelect,
+        intervalJitterEnabledCheckbox, intervalJitterPercentButtons, autoRecoverEnabledCheckbox,
+        pauseWhileActiveEnabledCheckbox
+    );
+
     // Coalesced settings reload listener and initial load.
     let _settingsReloadTimer = null;
     chrome.storage.onChanged.addListener((changes, namespace) => {
@@ -73,13 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (_settingsReloadTimer) clearTimeout(_settingsReloadTimer);
             _settingsReloadTimer = setTimeout(() => {
                 _settingsReloadTimer = null;
-                loadGlobalSettings(
-                    themeSelect, globalSoundNotificationCheckbox, autoRestoreTimersCheckbox, bypassCacheOnRefreshCheckbox,
-                    whitelistUrlsTextarea, blacklistUrlsTextarea,
-                    renderScheduledRefreshes, loadActivityLog, languageSelect,
-                    intervalJitterEnabledCheckbox, intervalJitterPercentButtons, autoRecoverEnabledCheckbox,
-                    pauseWhileActiveEnabledCheckbox
-                ).then(() => {
+                reloadSettings().then(() => {
                     if (window.updateSchedulesCounterGlobal) window.updateSchedulesCounterGlobal();
                 });
             }, 150);
@@ -90,16 +91,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeTabs(); 
 
     // Initial load of settings and setup of general settings handlers.
-    loadGlobalSettings(
-        themeSelect, globalSoundNotificationCheckbox, autoRestoreTimersCheckbox, bypassCacheOnRefreshCheckbox,
-        whitelistUrlsTextarea, blacklistUrlsTextarea,
-        renderScheduledRefreshes, loadActivityLog, languageSelect,
-        intervalJitterEnabledCheckbox, intervalJitterPercentButtons, autoRecoverEnabledCheckbox,
-        pauseWhileActiveEnabledCheckbox
-    ).then(async () => {
-        // Initialize localization with the saved language, or the browser language otherwise.
-        await initializeI18n();
-        
+    reloadSettings().then(() => {
         setupGeneralSettingsHandlers(themeSelect, globalSoundNotificationCheckbox, autoRestoreTimersCheckbox, bypassCacheOnRefreshCheckbox, languageSelect, intervalJitterEnabledCheckbox, intervalJitterPercentButtons, autoRecoverEnabledCheckbox, pauseWhileActiveEnabledCheckbox);
         setupUrlRulesHandlers(saveUrlPatternsButton, whitelistUrlsTextarea, blacklistUrlsTextarea);
         initializeScheduledRefreshesUI({
@@ -107,22 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
             scheduledListUl,
             schedulesCountElement: document.getElementById('schedules-count')
         });
-        setupProfileHandlers(
-            exportProfilesButton,
-            importProfilesButton,
-            importProfilesInput,
-            themeSelect,
-            globalSoundNotificationCheckbox,
-            autoRestoreTimersCheckbox,
-            bypassCacheOnRefreshCheckbox,
-            whitelistUrlsTextarea,
-            blacklistUrlsTextarea,
-            renderScheduledRefreshes, // from scheduledRefreshes.js
-            loadActivityLog,          // from activityLog.js
-            languageSelect,           // language selector
-            intervalJitterEnabledCheckbox, intervalJitterPercentButtons, autoRecoverEnabledCheckbox,
-            pauseWhileActiveEnabledCheckbox
-        );
+        setupProfileHandlers(exportProfilesButton, importProfilesButton, importProfilesInput, reloadSettings);
         initializeActivityLogUI({ logContainer, clearLogButton });
         
         // Initialize the statistics module

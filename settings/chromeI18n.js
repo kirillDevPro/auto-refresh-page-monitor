@@ -1,7 +1,7 @@
 // chromeI18n.js - Adapter for the Chrome i18n API.
 // Separate i18n adapter for the settings page (the popup uses its own popup/i18n.js).
 
-let userSelectedLanguage = null; // Language explicitly chosen by the user
+let userSelectedLanguage; // Undefined until the first localization pass, null for the browser language.
 let translations = {}; // Cache of loaded translations, keyed by language code
 
 /**
@@ -63,10 +63,11 @@ export function getCurrentLanguage() {
 // This function previously did its own RMW write into sync.globalSettings, which duplicated
 // the save and created a lost-update race on a single key. It now only updates in-memory state + UI.
 export async function setLanguage(lang) {
+    if (lang === userSelectedLanguage) return;
     userSelectedLanguage = lang;
 
     // Load translations for the chosen language
-    if (!translations[lang]) {
+    if (lang && !translations[lang]) {
         await loadTranslations(lang);
     }
 
@@ -74,26 +75,9 @@ export async function setLanguage(lang) {
     updatePageTexts();
 }
 
-// Initializes the localization system
-export async function initializeI18n(language = null) {
-    // Load saved settings (language is a small pref stored in sync)
-    try {
-        const data = await chrome.storage.sync.get('globalSettings');
-        const savedLanguage = data.globalSettings?.language;
-        
-        if (savedLanguage) {
-            userSelectedLanguage = savedLanguage;
-            // Load translations for the saved language
-            await loadTranslations(savedLanguage);
-        } else if (language) {
-            userSelectedLanguage = language;
-            await loadTranslations(language);
-        }
-    } catch (error) {
-        console.warn('Failed to load language settings:', error);
-    }
-
-    updatePageTexts();
+/** Only bundled translations may override the browser language. */
+export function isSupportedLanguage(code) {
+    return typeof code === 'string' && getAvailableLanguages().some(lang => lang.code === code);
 }
 
 // Returns the list of available languages
