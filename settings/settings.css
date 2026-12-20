@@ -1632,12 +1632,15 @@ body.dark-theme .privacy-card-points li::before {
         gap: 12px;
     }
 
+    /* Wrap so long translations cannot push the select and buttons past the viewport edge. */
     .log-filters {
         justify-content: center;
+        flex-wrap: wrap;
     }
 
     .log-actions {
         justify-content: center;
+        flex-wrap: wrap;
     }
 
     .log-stats {
