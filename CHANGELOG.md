@@ -3,6 +3,21 @@
 All notable changes to Auto Refresh | Page Monitor are documented here. This project follows
 [semantic versioning](https://semver.org/).
 
+## 2.9.0
+- Auto-restore reconnects timers to tabs that Chrome reopens at the same address. Paused timers keep
+  their remaining time. Duplicate addresses use tab positions when the match is unambiguous.
+- Manual reloads reset the countdown even after a missed page-load event. Automatic reloads keep their
+  deadline when the background worker restarts. Stop, pause and navigation take priority over a pending
+  refresh or recovery attempt.
+- The Statistics page updates across windows. Downloads use fresh data, including after a reset, and
+  simultaneous refreshes are counted together.
+- Schedule editing and profile import validate intervals and URL patterns more consistently. Profiles
+  containing older wildcard rules such as `*` and `http*` can be imported again.
+- The popup preserves edits while settings change. Schedule dialogs work in shorter windows and keep
+  keyboard focus inside the dialog.
+- The suggested shortcuts for starting and pausing a tab are now `Alt+Shift+J` and `Alt+Shift+K`.
+  Settings shows the bindings Chrome actually assigned.
+
 ## 2.8.1
 - A new notification sound, created for this project.
 - The privacy card in Settings is now precise about what stays on your device. It previously said that
