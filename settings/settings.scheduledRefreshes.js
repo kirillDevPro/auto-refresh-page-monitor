@@ -24,7 +24,7 @@ export const MAX_SCHEDULES = 300;
 
 // Pagination state for the schedules list
 let currentSchedulePage = 1;
-let schedulesPerPage = 10; // Show 10 schedules per page
+const schedulesPerPage = 10; // Show 10 schedules per page
 let allSchedules = [];
 let filteredSchedules = []; // Holds the search-filtered subset
 let currentSearchQuery = '';
@@ -77,16 +77,6 @@ export function initializeScheduledRefreshesUI(elements) {
         scheduledListUl.parentNode.insertBefore(searchResultsInfo, scheduledListUl);
     }
 
-    // If the count element wasn't found, retry locating it after a short delay
-    if (!schedulesCountElement) {
-        setTimeout(() => {
-            schedulesCountElement = document.getElementById('schedules-count');
-            if (schedulesCountElement) {
-                forceUpdateCounter();
-            }
-        }, 100);
-    }
-
     if (addScheduledRefreshButton) {
         addScheduledRefreshButton.addEventListener('click', openAddScheduleModal);
     }
@@ -118,13 +108,7 @@ export function initializeScheduledRefreshesUI(elements) {
         schedulesPaginationLastBtn.addEventListener('click', () => goToSchedulePage(Math.ceil(getDisplaySchedules().length / schedulesPerPage)));
     }
 
-    // Initial render
-    renderScheduledRefreshes(); // Render any existing items
-
-    // Force a counter refresh after initialization
-    setTimeout(() => {
-        forceUpdateCounter();
-    }, 500);
+    refreshAfterMutation();
 }
 
 /**
@@ -260,34 +244,10 @@ async function openEditScheduleModal(id) {
  * @param {Event} e - The input event from the search field.
  */
 function handleSearchInput(e) {
-    const query = e.target.value.trim();
-    currentSearchQuery = query;
-
-    if (query) {
-        performSearch(query);
-        if (clearSearchBtn) clearSearchBtn.style.display = 'block';
-    } else {
-        clearSearch();
-    }
-}
-
-/**
- * Filter the schedules by URL substring against the current settings, reset to page 1,
- * re-render, and update the search-results info line.
- * @param {string} query - The search query (case-insensitive URL substring).
- */
-function performSearch(query) {
-    const currentSettings = getGlobalSettings();
-    allSchedules = currentSettings.scheduledRefreshes || [];
-
-    // Filter schedules by URL
-    filteredSchedules = allSchedules.filter(schedule =>
-        schedule.url.toLowerCase().includes(query.toLowerCase())
-    );
-
-    currentSchedulePage = 1; // Reset to the first page when searching
+    currentSearchQuery = e.target.value.trim();
+    if (clearSearchBtn) clearSearchBtn.style.display = currentSearchQuery ? 'block' : 'none';
+    currentSchedulePage = 1;
     renderScheduledRefreshes();
-    updateSearchResultsInfo(query, filteredSchedules.length, allSchedules.length);
 }
 
 /**
@@ -317,7 +277,7 @@ function updateSearchResultsInfo(query, foundCount, totalCount) {
     if (!searchResultsInfo) return;
 
     if (foundCount === 0) {
-        searchResultsInfo.textContent = t('no_search_results').replace('{query}', query);
+        searchResultsInfo.textContent = t('no_search_results').replace('{query}', () => query);
     } else {
         searchResultsInfo.textContent = t('search_results')
             .replace('{count}', foundCount)
@@ -341,48 +301,27 @@ function getDisplaySchedules() {
     return (currentSearchQuery ? filteredSchedules : allSchedules).slice().reverse();
 }
 
-/**
- * Render the scheduled-refresh list into the DOM: refresh the count badge, show an
- * empty/no-results placeholder when there is nothing to show, otherwise render the
- * current page's rules (each with url, interval/mode/jitter/recover/status meta line, and
- * toggle/edit/delete actions) plus pagination when the count exceeds one page. When no
- * search is active it rebuilds allSchedules from the current settings; under an active
- * search it leaves the filtered subset intact.
- * @returns {void}
- */
-export function renderScheduledRefreshes() {
-    // Re-fetch the element if it isn't set
-    if (!scheduledListUl) {
-        scheduledListUl = document.getElementById('scheduled-list-ul');
-    }
-
-    if (!scheduledListUl) {
-        console.warn('scheduledListUl not found! The scheduled-list-ul element is missing from the DOM');
-        // At least try to refresh the counter
-        forceUpdateCounter();
-        return;
-    }
-
+/** Rebuild the page from the current search and the latest loaded list. */
+function renderScheduledRefreshes() {
+    if (!scheduledListUl) return;
     scheduledListUl.innerHTML = '';
-    const currentSettings = getGlobalSettings();
-
-    // Prepare the schedules (all, or the filtered subset)
-    if (!currentSearchQuery) {
-        allSchedules = currentSettings.scheduledRefreshes || [];
-        filteredSchedules = [];
+    if (currentSearchQuery) {
+        const query = currentSearchQuery.toLowerCase();
+        filteredSchedules = allSchedules.filter(rule => rule.url.toLowerCase().includes(query));
+        updateSearchResultsInfo(currentSearchQuery, filteredSchedules.length, allSchedules.length);
+    } else if (searchResultsInfo) {
+        searchResultsInfo.style.display = 'none';
     }
-
     const displaySchedules = getDisplaySchedules();
     const displayTotal = displaySchedules.length;
-
-    // Force a counter refresh
-    forceUpdateCounter();
+    const totalPages = Math.max(1, Math.ceil(displayTotal / schedulesPerPage));
+    currentSchedulePage = Math.min(currentSchedulePage, totalPages);
 
     if (displayTotal === 0) {
         const li = document.createElement('li');
         li.className = 'no-schedules';
         if (currentSearchQuery) {
-            li.textContent = t('no_search_results').replace('{query}', currentSearchQuery);
+            li.textContent = t('no_search_results').replace('{query}', () => currentSearchQuery);
         } else {
             li.textContent = t('no_schedules');
         }
@@ -394,7 +333,7 @@ export function renderScheduledRefreshes() {
     // Show pagination when there are more than schedulesPerPage entries
     if (displayTotal > schedulesPerPage) {
         showSchedulesPagination();
-        renderSchedulesPagination();
+        renderSchedulesPagination(displayTotal);
     } else {
         hideSchedulesPagination();
     }
@@ -486,39 +425,21 @@ export function renderScheduledRefreshes() {
 }
 
 /**
- * Rebuild allSchedules/filteredSchedules from fresh settings without resetting page or rendering.
- * Used by refreshAfterMutation so an active search filter does not keep stale entries.
- * @returns {number} Number of displayed schedules after rebuilding view data.
+ * Refresh after any local edit, profile import or external storage change.
+ * The counter uses the total list size, independent of the current search.
  */
-function rebuildScheduleViewData() {
-    const currentSettings = getGlobalSettings();
-    allSchedules = currentSettings.scheduledRefreshes || [];
-    filteredSchedules = currentSearchQuery
-        ? allSchedules.filter(s => s.url.toLowerCase().includes(currentSearchQuery.toLowerCase()))
-        : [];
-    return getDisplaySchedules().length;
-}
-
-/**
- * Reconcile the list view after a create/edit/toggle/delete mutation: rebuild the view data from
- * fresh settings, clamp the current page to the new displayed range (so removing the only match on
- * the last page cannot strand a blank view), re-render, refresh the search-results info while a
- * search is active, and update the counter. This is the shared reconciliation path for every CRUD mutation.
- * @returns {void}
- */
-function refreshAfterMutation() {
-    // Clamp against the DISPLAYED count (the filtered subset while searching), not the full list;
-    // Math.max(1, ...) resets to page 1 when the list is emptied (totalPages === 0).
-    const displayTotal = rebuildScheduleViewData();
-    const totalPages = Math.ceil(displayTotal / schedulesPerPage);
-    if (currentSchedulePage > totalPages) {
-        currentSchedulePage = Math.max(1, totalPages);
+export function refreshAfterMutation() {
+    if (!scheduledListUl) return;
+    allSchedules = getGlobalSettings('scheduledRefreshes');
+    if (schedulesCountElement) {
+        const count = allSchedules.length;
+        const maxCount = MAX_SCHEDULES;
+        schedulesCountElement.textContent = `(${count}/${maxCount})`;
+        const danger = count >= maxCount * 0.9;
+        schedulesCountElement.classList.toggle('danger', danger);
+        schedulesCountElement.classList.toggle('warning', !danger && count >= maxCount * 0.75);
     }
     renderScheduledRefreshes();
-    if (currentSearchQuery) {
-        updateSearchResultsInfo(currentSearchQuery, filteredSchedules.length, allSchedules.length);
-    }
-    forceUpdateCounter();
 }
 
 /**
@@ -571,11 +492,9 @@ function goToSchedulePage(page) {
  * number buttons (up to 5 visible, with leading/trailing ellipses and first/last shortcuts).
  * @returns {void}
  */
-function renderSchedulesPagination() {
+function renderSchedulesPagination(displayTotal) {
     if (!schedulesPaginationContainer || !schedulesPaginationInfoText || !schedulesPaginationPages) return;
 
-    const displaySchedules = getDisplaySchedules();
-    const displayTotal = displaySchedules.length;
     const totalPages = Math.ceil(displayTotal / schedulesPerPage);
     const startItem = (currentSchedulePage - 1) * schedulesPerPage + 1;
     const endItem = Math.min(currentSchedulePage * schedulesPerPage, displayTotal);
@@ -671,22 +590,4 @@ function hideSchedulesPagination() {
     if (schedulesPaginationContainer) {
         schedulesPaginationContainer.style.display = 'none';
     }
-}
-
-/**
- * Delegate schedule-counter updates to the global counter helper installed by settings.js.
- * @returns {void}
- */
-function updateSchedulesCounter() {
-    if (window.updateSchedulesCounterGlobal) {
-        window.updateSchedulesCounterGlobal();
-    }
-}
-
-/**
- * Queue a schedule-counter refresh shortly after rendering so DOM changes settle first.
- * @returns {void}
- */
-function forceUpdateCounter() {
-    setTimeout(updateSchedulesCounter, 100);
 }

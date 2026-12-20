@@ -61,17 +61,24 @@ else fail('limit guard does not reference MAX_SCHEDULES');
 if (/\.replace\(\s*['"]\{max\}['"]\s*,\s*MAX_SCHEDULES\s*\)/.test(schedSrc)) ok('limit message substitutes {max} with MAX_SCHEDULES');
 else fail('limit message does not substitute {max}');
 
-if (/const maxCount\s*=\s*MAX_SCHEDULES/.test(settingsSrc)) ok('counter denominator uses MAX_SCHEDULES');
+if (/const maxCount\s*=\s*MAX_SCHEDULES/.test(schedSrc)) ok('counter denominator uses MAX_SCHEDULES');
 else fail('counter denominator does not use MAX_SCHEDULES');
 
-if (/>=\s*maxCount\s*\*\s*0\.9/.test(settingsSrc) && />=\s*maxCount\s*\*\s*0\.75/.test(settingsSrc)) ok('counter thresholds scale with the limit (90% / 75%)');
+if (/>=\s*maxCount\s*\*\s*0\.9/.test(schedSrc) && />=\s*maxCount\s*\*\s*0\.75/.test(schedSrc)) ok('counter thresholds scale with the limit (90% / 75%)');
 else fail('counter thresholds are not proportional to the limit');
 
 // no stray hard-coded 100-cap denominator left in HTML/JS
-if (/\(0\/100\)/.test(htmlSrc) || /\(0\/100\)/.test(settingsSrc)) fail('a "(0/100)" denominator is still hard-coded');
+if (/\(0\/100\)/.test(htmlSrc + settingsSrc + schedSrc)) fail('a "(0/100)" denominator is still hard-coded');
 else ok('no hard-coded "(0/100)" denominator remains');
 
-// --- 4: threshold boundaries (mirror of settings.js formula) --------------
+if (/setInterval\s*\(/.test(settingsSrc + schedSrc) || /window\.\w*SchedulesCounter/.test(settingsSrc + schedSrc)) {
+    fail('schedule counter must not poll or install global callbacks');
+}
+if (!/<span data-i18n="current_schedules">[^<]+<\/span>\s*<span id="schedules-count"/.test(htmlSrc)) {
+    fail('localizing the heading must preserve the counter');
+}
+
+// --- 4: threshold boundaries (mirror of the rule counter formula) --------------
 const cls = (c, max) => (c >= max * 0.9 ? 'danger' : c >= max * 0.75 ? 'warning' : 'none');
 const cases = [[224, 'none'], [225, 'warning'], [269, 'warning'], [270, 'danger'], [300, 'danger']];
 let tOk = true;
