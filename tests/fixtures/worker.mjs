@@ -44,8 +44,11 @@ export const badges = new Map();
 globalThis.chrome = {
     storage: { local: storageArea(local), sync: storageArea(sync), onChanged: event() },
     tabs: {
-        onUpdated: event(), onRemoved: event(),
-        async query() { return structuredClone([...tabs.values()]); },
+        onUpdated: event(), onRemoved: event(), onCreated: event(),
+        onMoved: event(), onAttached: event(), onDetached: event(),
+        async query({ windowId } = {}) {
+            return structuredClone([...tabs.values()].filter(tab => windowId === undefined || tab.windowId === windowId));
+        },
         async get(id) {
             if (!tabs.has(id)) throw new Error('No tab with id: ' + id);
             return { ...tabs.get(id) };

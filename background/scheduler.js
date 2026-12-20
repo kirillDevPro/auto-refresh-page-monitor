@@ -15,6 +15,9 @@ import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { isRefreshInFlight } from './inFlightTabs.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
+import { ensureTimerSession, isRefreshableUrl, timerIdentity } from './timerSession.js';
+
+export { isRefreshableUrl };
 
 // Rule objects belong to an immutable settings snapshot. Replacing it lets
 // the corresponding parsed patterns be collected without an eviction timer.
@@ -35,16 +38,6 @@ export function initializeScheduler(dependencies) {
 }
 
 /**
- * True if `url` is a schedulable/refreshable page, i.e. an http(s) URL.
- * Filters out chrome://, devtools://, view-source:, about:, file:// and extension pages.
- * @param {string} url
- * @returns {boolean}
- */
-export function isRefreshableUrl(url) {
-    return typeof url === 'string' && /^https?:\/\//i.test(url);
-}
-
-/**
  * Apply, restore or keep-in-sync the scheduled refresh for a tab given its current URL.
  * Skips manually active tabs outside startup. For the first enabled rule whose pattern
  * matches the URL it either restores or reschedules the alarm, synchronizes the rule's modes and
@@ -52,14 +45,28 @@ export function isRefreshableUrl(url) {
  * is deactivated.
  * @param {number} tabId
  * @param {string} url - the tab's current URL
- * @param {boolean} [restoreManual] - Also restore persisted manual timers on startup.
+ * @param {object} [options] - Startup or navigation context, including a tab snapshot when available.
  * @returns {Promise<void>}
  */
-export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, restoreManual = false) => {
+export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, { startup, tab, urlChanged } = {}) => {
     if (isTabClosed(tabId)) return;
     const currentTabSettings = await getTabState(tabId);
+    // Keep the address current on SPA transitions and backfill legacy timers
+    // on upgrade. Ordinary reloads and rule rechecks reuse the stored key.
+    let addressChanged = false;
+    if (currentTabSettings.isActive && (urlChanged || startup)) {
+        const restore = await timerIdentity(tab);
+        addressChanged = currentTabSettings.restore?.hash !== restore?.hash
+            || currentTabSettings.restore?.index !== restore?.index
+            || currentTabSettings.restore?.windowId !== restore?.windowId;
+        currentTabSettings.restore = restore;
+    }
     if (currentTabSettings.isActive && !currentTabSettings.isScheduled) {
-        if (restoreManual) await restoreManualTimer(tabId, url, currentTabSettings);
+        if (startup && getGlobalAppSettings().autoRestoreTimers !== false) {
+            await restoreManualTimer(tabId, url, currentTabSettings);
+        } else if (addressChanged) {
+            await updateTabStorageAndState(tabId, currentTabSettings);
+        }
         return;
     }
 
@@ -87,13 +94,13 @@ export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, u
             recoverMode: scheduleRecoverMode
         };
         if (currentTabSettings.isActive && currentTabSettings.isScheduled) {
-            const changed = Object.keys(ruleSettings).some(key => currentTabSettings[key] !== ruleSettings[key]);
+            const changed = addressChanged || Object.keys(ruleSettings).some(key => currentTabSettings[key] !== ruleSettings[key]);
             const next = { ...currentTabSettings, ...ruleSettings };
             const existingAlarm = await chrome.alarms.get(alarmName);
             // A settings save or worker restart must never count as a user resume.
             if (currentTabSettings.isPaused) {
                 if (existingAlarm) await clearTabAlarms(tabId, currentTabSettings.alarmName);
-                if (changed) {
+                if (changed || startup) {
                     if (currentTabSettings.interval !== safeInterval) {
                         next.remainingTimeOnPause = Math.min(next.remainingTimeOnPause ?? safeInterval, safeInterval);
                     }
@@ -134,6 +141,7 @@ export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, u
 
         const newSettings = {
             ...ruleSettings,
+            restore: await timerIdentity(tab || await chrome.tabs.get(tabId)),
             isActive: true,
             isPaused: false,
             isCustom: false,
@@ -243,14 +251,14 @@ async function restoreManualTimer(tabId, url, settings) {
  */
 async function reapplyTimers(startup) {
     const tabs = await chrome.tabs.query({});
-    const restoreManual = startup && getGlobalAppSettings().autoRestoreTimers !== false;
     const failed = new Set();
     let firstFailure;
     for (const tab of tabs) {
         if (startup && failedStartupTabs && !failedStartupTabs.has(tab.id)) continue;
-        if (tab.id && isRefreshableUrl(tab.url)) {
+        const url = tab.url || tab.pendingUrl;
+        if (tab.id && isRefreshableUrl(url)) {
             try {
-                await applyScheduledRefreshIfNeeded(tab.id, tab.url, restoreManual);
+                await applyScheduledRefreshIfNeeded(tab.id, url, { startup, tab });
             } catch (error) {
                 // Finish the other tabs before signaling that startup needs a retry.
                 firstFailure ??= error;
@@ -267,6 +275,7 @@ export async function reapplyTimersOnStartup() {
     await loadGlobalSettings();
     // An unavailable list is different from the user deleting the last rule.
     if (!isGlobalSettingsLoaded()) return;
+    await ensureTimerSession();
     await reapplyTimers(true);
 }
 

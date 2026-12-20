@@ -5,7 +5,7 @@
 // extension auto-refreshes from user manual reloads to decide whether to reset the
 // timer, and keeps the toolbar icon/badge in sync with each tab's state.
 import { ensureGlobalSettingsLoaded } from './settings.js';
-import { beginTabNavigation, getTabState, clearTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
+import { beginTabNavigation, getTabState, clearTabState, updateTabStorageAndState, serializeTabUpdates, syncTimerPositions } from './state.js';
 import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed, isTabClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
@@ -25,6 +25,11 @@ export function initializeTabLifecycleHandlers(dependencies) {
     
     chrome.tabs.onRemoved.addListener(handleTabRemoved);
     chrome.tabs.onUpdated.addListener(handleTabUpdated);
+    chrome.tabs.onCreated.addListener(tab => syncTimerPositions(tab.windowId, tab.index));
+    chrome.tabs.onMoved.addListener((_, { windowId, fromIndex, toIndex }) =>
+        syncTimerPositions(windowId, Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex)));
+    chrome.tabs.onDetached.addListener((_, info) => syncTimerPositions(info.oldWindowId, info.oldPosition));
+    chrome.tabs.onAttached.addListener((id, info) => syncTimerPositions(info.newWindowId, info.newPosition, Infinity, id));
 }
 
 /**
@@ -32,12 +37,15 @@ export function initializeTabLifecycleHandlers(dependencies) {
  * badge interval from hitting a dead tab) and then runs the full refresher cleanup.
  * @param {number} tabId The id of the closed tab.
  */
-async function handleTabRemoved(tabId) {
+async function handleTabRemoved(tabId, info) {
     // Mark tab as closed IMMEDIATELY to prevent race conditions with intervals
     markTabAsClosed(tabId);
 
     try {
-        await cleanupRefresher(tabId);
+        await Promise.all([
+            cleanupRefresher(tabId),
+            info && !info.isWindowClosing && syncTimerPositions(info.windowId)
+        ]);
     } catch (error) {
         console.warn(`cleanupRefresher failed for tab ${tabId}:`, error?.message);
     }
@@ -114,7 +122,7 @@ async function applyTabUpdate(tabId, changeInfo, tab) {
     // SPA navigation can change the URL without delivering a completion.
     if (complete || changeInfo.url) {
         if (!await ensureGlobalSettingsLoaded(complete ? 'tabComplete' : 'tabNavigation')) return;
-        await applyScheduledRefreshIfNeededFunc?.(tabId, tab.url);
+        await applyScheduledRefreshIfNeededFunc?.(tabId, tab.url, { tab, urlChanged: !!changeInfo.url });
     }
     if (complete) return handleTabComplete(tabId);
 

@@ -48,7 +48,7 @@
 <body>
 <main>
   <h1>Auto Refresh | Page Monitor — Privacy Policy</h1>
-  <p class="updated">Last updated: 27 July 2026</p>
+  <p class="updated">Last updated: 20 December 2026</p>
   <p class="lead">Auto Refresh | Page Monitor is a Chrome extension that reloads browser tabs on a schedule you choose. It is built to need as little of your data as possible, and never to send any of it to us. This page explains exactly what it does and does not do with data.</p>
 
   <h2>The short version</h2>
@@ -76,6 +76,7 @@
   <ul>
     <li><strong>Preferences</strong> (theme, language, sound, auto-restore timers, cache mode, interval jitter and its percentage, auto-recover, smart pause) are stored in <code>chrome.storage.sync</code>. With Chrome Sync enabled, Chrome syncs them across your signed-in browsers; otherwise they stay on this device. This is handled by Chrome, not by us.</li>
     <li><strong>Scheduled refresh rules, the URL whitelist and blacklist, per-tab timer state, the activity log, and statistics</strong> are stored in <code>chrome.storage.local</code> and <strong>stay on this device only</strong> — they are never transmitted or synced.</li>
+    <li><strong>Timer restoration</strong> uses a local hash of the full page address, the window ID and the tab position to match running and paused timers to reopened tabs. Stopping a timer removes its matching data. Private tabs are excluded from matching. A flag in <code>chrome.storage.session</code> records whether matching has already run.</li>
   </ul>
   <div class="note">The statistics and the activity log record <strong>full page URLs</strong>, including path and query string, for the tabs you refresh. They never leave your device, but they are the most sensitive thing the extension keeps — bear that in mind before sharing an exported log or a screenshot of the statistics page.</div>
 

@@ -1,0 +1,149 @@
+/**
+ * Match persisted timers to the tabs Chrome restored. Tab ids change between
+ * browser sessions. Never carry a timer across ids on a worker-only restart.
+ */
+import { tabAlarmName, recoverAlarmName } from './constants.js';
+import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js';
+
+const SESSION_KEY = 'timerSessionReady';
+let preparation;
+
+/** Only HTTP(S) pages can host a scheduled or restored timer. */
+export function isRefreshableUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+/**
+ * Store an equality key for the complete address, including query and fragment,
+ * without adding a copy of the page URL to each timer. Private tabs never move.
+ */
+export async function timerIdentity(tab) {
+    const url = tab?.url || tab?.pendingUrl;
+    if (tab?.incognito || !isRefreshableUrl(url)) return null;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url));
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    return { hash, index: tab.index, windowId: tab.windowId };
+}
+
+/** Read only per-tab records when Chrome can enumerate keys separately. */
+async function readTimerRecords() {
+    const local = chrome.storage.local;
+    const all = local.getKeys ? null : await local.get(null);
+    const keys = (all ? Object.keys(all) : await local.getKeys())
+        .filter(key => /^tab_\d+(?:_(?:remainingTime|lastArmed|loadStartedAt|recovery))?$/.test(key));
+    const stateKeys = keys.filter(key => /^tab_\d+$/.test(key));
+    const states = all || (stateKeys.length ? await local.get(stateKeys) : {});
+    return { keys, states };
+}
+
+/** Group by exact URL first. Positions only break ties within the same URL. */
+function groupByAddress(items) {
+    const groups = new Map();
+    for (const item of items) {
+        const key = item.restore.hash;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+    }
+    return groups;
+}
+
+/** A position is usable only if exactly one window contributes that index. */
+function uniquePositions(items) {
+    const positions = new Map();
+    for (const item of items) {
+        const index = item.restore.index;
+        if (Number.isInteger(index)) positions.set(index, positions.has(index) ? null : item);
+    }
+    return positions;
+}
+
+/**
+ * Transfer unique matches one-to-one. Multiple windows can have identical
+ * URLs at identical indices, so never pick an arbitrary tab from a tie.
+ */
+function matchTimers(records, available) {
+    const targets = groupByAddress(available);
+    const updates = {};
+    for (const [hash, timers] of groupByAddress(records)) {
+        const tabs = targets.get(hash);
+        if (!tabs) continue;
+        const unique = timers.length === 1 && tabs.length === 1;
+        const sources = unique ? timers : uniquePositions(timers).values();
+        const destinations = unique ? null : uniquePositions(tabs);
+        for (const timer of sources) {
+            if (!timer) continue;
+            const target = unique ? tabs[0] : destinations.get(timer.restore.index);
+            if (!target) continue;
+            const key = `tab_${target.id}`;
+            const restored = {
+                ...timer, alarmName: tabAlarmName(target.id), restore: target.restore, isAutoRefresh: false
+            };
+            delete restored.awaitingLoadStart;
+            updates[key] = restored;
+            updates[`${key}_remainingTime`] = restored.isPaused
+                ? (restored.remainingTimeOnPause ?? restored.interval) : restored.interval;
+        }
+    }
+    return updates;
+}
+
+/** Reconcile only the open tabs at startup. Future visits cannot revive old timers. */
+async function remapTimers() {
+    const { keys, states } = await readTimerRecords();
+    if (!keys.length) return;
+    if (!await ensureGlobalSettingsLoaded('timerSession')) throw new Error('Cannot restore timers without settings');
+    const tabs = await chrome.tabs.query({});
+    const expired = new Set(keys.map(key => Number(key.split('_')[1])));
+    const available = [];
+    const hasTimers = Array.from(expired).some(id => states[`tab_${id}`]?.isActive);
+    const candidates = await Promise.all(tabs.map(async tab => ({
+        id: tab.id, restore: hasTimers ? await timerIdentity(tab) : null
+    })));
+    for (const tab of candidates) {
+        const existing = states[`tab_${tab.id}`];
+        // An extension update can clear session storage while ids and alarms
+        // survive. Keep those live timers, including legacy ones without a key.
+        if (existing && (existing.restore === undefined || existing.restore?.hash === tab.restore?.hash)) {
+            expired.delete(tab.id);
+        } else if (tab.restore) {
+            available.push(tab);
+        }
+    }
+    if (!expired.size) return;
+    const manual = getGlobalAppSettings().autoRestoreTimers !== false;
+    const records = Array.from(expired, id => states[`tab_${id}`])
+        .filter(state => state?.isActive && state.restore?.hash && (manual || state.isScheduled));
+    const updates = matchTimers(records, available);
+    const obsolete = new Set();
+    for (const id of expired) {
+        obsolete.add(tabAlarmName(id));
+        obsolete.add(recoverAlarmName(id));
+    }
+    const alarms = await chrome.alarms.getAll();
+    await Promise.all(alarms.filter(a => obsolete.has(a.name)).map(a => chrome.alarms.clear(a.name)));
+    const remove = keys.filter(key => expired.has(Number(key.split('_')[1])) && !Object.hasOwn(updates, key));
+    if (Object.keys(updates).length) {
+        // Retire old states in the same write as their destinations. If remove
+        // fails, a retry cannot give the same timer to a second identical URL.
+        for (const key of remove) if (/^tab_\d+$/.test(key)) updates[key] = null;
+        await chrome.storage.local.set(updates);
+    }
+    if (remove.length) await chrome.storage.local.remove(remove);
+}
+
+/** Bootstrap and early tab events must see the same mapping before caching state. */
+export function ensureTimerSession() {
+    if (!chrome.storage.session) return;
+    if (!preparation) {
+        preparation = (async () => {
+            const session = await chrome.storage.session.get(SESSION_KEY);
+            if (session[SESSION_KEY]) return;
+            await remapTimers();
+            await chrome.storage.session.set({ [SESSION_KEY]: true });
+        })().catch(error => {
+            preparation = null;
+            throw error;
+        });
+    }
+    return preparation;
+}

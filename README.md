@@ -47,6 +47,9 @@ Verified working: 2026-12-18
   not capped.)
 - **Scheduled refreshes** — URL-pattern rules that auto-start a refresh whenever a matching page opens, with
   a per-rule interval, cache mode, jitter setting, and auto-recover setting.
+- **Restore timers on restart** — when Chrome reopens tabs, manual timers can resume on the same full
+  address. Paused timers keep their remaining time. For duplicate addresses, the extension uses tab
+  positions and skips ambiguous matches. Scheduled rules still apply when manual restoration is off.
 - **Keyboard shortcuts** — control the current tab or a whole window/group without opening the popup.
 - **Smart pause** — optionally skip a refresh while you are actively viewing the tab, so a page never reloads
   out from under you; background tabs keep refreshing.
@@ -67,6 +70,9 @@ service worker cannot silently lose a running timer:
   it detects a suspension or crash, re-arms alarms that went missing, and revives the badge countdown.
 - **All durable state lives in `chrome.storage`.** Per-tab state, scheduled rules, statistics, and the
   activity log are written through, so a cold-started worker rebuilds from storage rather than from memory.
+- **Tab matching happens once per browser session.** Active timers store a local hash of the full URL,
+  the window ID and the tab position. Matching includes the query and fragment. The extension skips
+  private tabs during transfer and never opens a missing page to restore a timer.
 - **Reloading uses `chrome.tabs.reload()`**, which requires no host permission and cannot touch page content.
 - **Audio plays from an offscreen document**, because a Manifest V3 service worker cannot play sound itself.
 

@@ -17,6 +17,7 @@ import { isTabNotFoundError } from './actionUtils.js';
 import { recordLastUsedInterval, resolveStartInterval } from './startInterval.js';
 import { cancelPendingReload } from './inFlightTabs.js';
 import { runControl } from './controlQueue.js';
+import { timerIdentity } from './timerSession.js';
 import { cancelTabRecovery } from './navigationRecovery.js';
 
 let reapplyScheduledRefreshesToAllTabsFunc;
@@ -148,11 +149,6 @@ async function startTimer(tabId, opts = {}) {
         return { ok: false, error: 'Invalid interval' };
     }
     if (!await ensureGlobalSettingsLoaded('start')) return { ok: false, error: 'Settings unavailable' };
-    // Every explicit start funnels through here, so this is where rung 2 of resolveStartInterval's
-    // ladder gets populated for later shortcut/bulk starts. Advisory and fire-and-forget: it must
-    // never fail the start. Recorded only for a sanitized interval, so a rejected value cannot
-    // poison the fallback.
-    recordLastUsedInterval(interval);
     let tabSettings = await getTabState(tabId);
     const currentGlobalSettings = getGlobalAppSettings();
     const alarmName = tabAlarmName(tabId);
@@ -168,8 +164,22 @@ async function startTimer(tabId, opts = {}) {
     // Either way the range<->mode invariant holds: a non-zero percent only ever pairs with mode 'on'.
     const sourcePercent = opts.jitterMode !== undefined ? opts.jitterPercent : tabSettings.jitterPercent;
     const jitterPercent = sanitizeJitterPercent(jitterMode, sourcePercent);
+    let tab;
+    try {
+        tab = await chrome.tabs.get(tabId);
+    } catch (error) {
+        if (!isTabNotFoundError(error)) throw error;
+        markTabAsClosed(tabId);
+        return { ok: false, error: 'Tab is closed' };
+    }
+    // Every explicit start funnels through here, so this is where rung 2 of resolveStartInterval's
+    // ladder gets populated for later shortcut/bulk starts. Advisory and fire-and-forget: it must
+    // never fail the start. Recorded only for a sanitized interval, so a rejected value cannot
+    // poison the fallback.
+    recordLastUsedInterval(interval);
     tabSettings = {
         ...tabSettings,
+        restore: await timerIdentity(tab),
         interval: interval,
         isActive: true,
         isPaused: false,
@@ -192,22 +202,9 @@ async function startTimer(tabId, opts = {}) {
     const remainingTimeForPopup = await updateTabStorageAndState(tabId, tabSettings);
     await updateIcon(tabId, 'active', interval);
 
-    // Log the timer start (best-effort; guard on tab.url since a loading tab may lack a readable url).
+    // A loading tab may not have a readable URL yet.
     if (logActivityFunc) {
-        try {
-            const tab = await chrome.tabs.get(tabId);
-            if (tab.url) {
-                logActivityFunc(tabId, `Timer started for ${tab.url} (Interval: ${interval}s)`);
-            } else {
-                logActivityFunc(tabId, `Timer started (Interval: ${interval}s)`);
-            }
-        } catch (error) {
-            // chrome.tabs.get rejects for a missing tab; mark it closed so we stop calling its APIs.
-            if (isTabNotFoundError(error)) {
-                markTabAsClosed(tabId);
-            }
-            logActivityFunc(tabId, `Timer started (Interval: ${interval}s)`);
-        }
+        logActivityFunc(tabId, `Timer started${tab.url ? ' for ' + tab.url : ''} (Interval: ${interval}s)`);
     }
 
     return { ok: true, settings: tabSettings, remainingTimeForPopup };

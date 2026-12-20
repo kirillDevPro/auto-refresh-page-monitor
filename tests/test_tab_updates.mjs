@@ -118,11 +118,13 @@ await check(5, 'a late cold read cannot replace a newer tab state', async id => 
 });
 
 await check(6, 'unrelated tabs progress independently and rejected controls release the queue', async id => {
+    tabs.set(7, { id: 7, url });
     const block = blockNextRead(chrome.alarms, tabAlarmName(id));
     const pending = startRefreshForTab(id, { interval: 120 });
     await block.entered;
-    await startRefreshForTab(7, { interval: 90 });
+    assert.ok((await startRefreshForTab(7, { interval: 90 })).ok);
     assert.equal(local.tab_7.interval, 90);
+    tabs.delete(7);
     block.release();
     await pending;
     const create = chrome.alarms.create;
@@ -134,6 +136,13 @@ await check(6, 'unrelated tabs progress independently and rejected controls rele
     }
     await stopRefreshForTab(id);
     assert.equal(local.tab_6.isActive, false);
+});
+
+await check(10, 'a tab gone before identity lookup never receives a timer', async (id, alarm) => {
+    tabs.delete(id);
+    assert.equal((await startRefreshForTab(id, { interval: 60 })).ok, false);
+    assert.equal(alarms.has(alarm), false);
+    assert.equal(local.tab_10, undefined);
 });
 
 await check(8, 'state and actual jittered countdown arrive in a single storage change', async id => {

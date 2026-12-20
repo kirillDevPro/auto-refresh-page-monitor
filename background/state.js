@@ -3,6 +3,7 @@
 // helpers and the single rounding-policy source for an alarm's remaining seconds, plus a
 // dependency-injected badge-update callback. Survives SW restarts via the storage mirror.
 import { tabAlarmName } from './constants.js';
+import { ensureTimerSession } from './timerSession.js';
 
 // In-memory cache of tab states { tabId: { settings... }}
 const activeTabRefreshers = {};
@@ -79,6 +80,7 @@ export function alarmRemainingSeconds(alarm) {
 export async function updateTabStorageAndState(tabId, settings) {
     const key = `tab_${tabId}`;
     if (settings && !settings.isAutoRefresh) delete settings.awaitingLoadStart;
+    if (settings && !settings.isActive) delete settings.restore;
 
     let remainingTime = 0;
     if (settings && settings.isActive && !settings.isPaused && settings.interval) {
@@ -109,6 +111,7 @@ export async function updateTabStorageAndState(tabId, settings) {
  * @returns {Promise<object>} A deep-cloned copy of the tab's settings (never the live cache object).
  */
 export async function getTabState(tabId) {
+    if (!activeTabRefreshers[tabId] && chrome.storage.session) await ensureTimerSession();
     if (!activeTabRefreshers[tabId]) {
         const key = `tab_${tabId}`;
         if (!pendingReads.has(tabId)) {
@@ -154,4 +157,38 @@ export async function getRemainingTimeForAlarm(alarmName) {
 export function clearTabState(tabId) {
     pendingReads.delete(tabId);
     delete activeTabRefreshers[tabId];
+}
+
+/** Recheck the latest state under the same queue as pause, stop and navigation. */
+const updateTimerPosition = serializeTabUpdates(async (tabId, positions) => {
+    const position = (await positions).get(tabId);
+    const state = activeTabRefreshers[tabId];
+    if (!position || !state?.restore) return;
+    if (state.restore.index === position.index && state.restore.windowId === position.windowId) return;
+    await updateTabStorageAndState(tabId, { ...state, restore: { ...state.restore, ...position } });
+});
+
+/**
+ * Chrome reports only the tab being moved, even when its neighbours shift.
+ * Query once per affected window, skipping ordinary appends and empty windows.
+ * A cold worker gets the current positions from the startup scan.
+ */
+export async function syncTimerPositions(windowId, from = 0, to = Infinity, attachedId) {
+    const affected = [];
+    for (const [key, { restore }] of Object.entries(activeTabRefreshers)) {
+        if (!restore) continue;
+        if (Number(key) === attachedId || (restore.windowId === windowId && restore.index >= from && restore.index <= to)) {
+            affected.push(Number(key));
+        }
+    }
+    if (!affected.length) return;
+    const positions = chrome.tabs.query({ windowId }).then(tabs => new Map(
+        tabs.map(tab => [tab.id, { windowId, index: tab.index }])
+    ));
+    try {
+        // Observe the query immediately even if a tab's update queue is busy.
+        await Promise.all([positions, ...affected.map(id => updateTimerPosition(id, positions))]);
+    } catch (error) {
+        console.warn('Failed to update timer positions:', error.message);
+    }
 }
