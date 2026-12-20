@@ -50,6 +50,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
 
         const errorEl = document.createElement('p');
         errorEl.setAttribute('role', 'alert');
+        errorEl.tabIndex = -1;
         errorEl.className = 'modal-form-error';
         errorEl.style.display = 'none';
 
@@ -253,6 +254,7 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         function showError(msg) {
             errorEl.textContent = msg;
             errorEl.style.display = '';
+            errorEl.focus({ preventScroll: true });
             errorEl.scrollIntoView({ block: 'nearest' });
         }
 
@@ -300,12 +302,21 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
         backdrop.addEventListener('click', () => cleanup(null));
 
         /**
-         * Close the modal on Escape.
+         * Close on Escape and keep keyboard navigation inside the dialog.
          * @param {KeyboardEvent} e - Keydown event.
          * @returns {void}
          */
         function handleKeydown(e) {
             if (e.key === 'Escape') cleanup(null);
+            if (e.key !== 'Tab') return;
+            const active = document.activeElement;
+            if (e.shiftKey && (active === urlInput || active === errorEl)) {
+                e.preventDefault();
+                saveBtn.focus();
+            } else if (!e.shiftKey && active === saveBtn) {
+                e.preventDefault();
+                urlInput.focus();
+            }
         }
         document.addEventListener('keydown', handleKeydown);
     });

@@ -25,7 +25,7 @@ globalThis.document = {
         nodes.push(node);
         return node;
     },
-    addEventListener() {},
+    addEventListener(type, cb) { this[type] = cb; },
     removeEventListener() {}
 };
 const result = openScheduleModal({
@@ -44,8 +44,16 @@ submit.click();
 const error = nodes.find(n => n.role === 'alert');
 assert.equal(error.textContent, 'schedule_time_hint');
 assert.equal(error.scrolled, true);
+assert.equal(document.activeElement, error);
+const tab = shiftKey => document.keydown({ key: 'Tab', shiftKey, preventDefault() {} });
+tab(true);
+assert.equal(document.activeElement, submit);
+tab(false);
+assert.equal(document.activeElement.id, 'schedule-url');
+tab(true);
+assert.equal(document.activeElement, submit);
 seconds.value = '35';
 submit.click();
 assert.equal((await result).interval, 95);
 assert.equal(document.activeElement, trigger);
-console.log('Schedule dialog: 3 passed, 0 failed');
+console.log('Schedule dialog: 4 passed, 0 failed');
