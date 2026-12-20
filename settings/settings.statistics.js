@@ -17,7 +17,7 @@ function uiLocale() {
 
 let statisticsData = null;
 let pendingRead = null;
-let readAgain = false;
+let queuedRead = null;
 
 // Pagination
 let currentPage = 1;
@@ -93,9 +93,11 @@ function setupEventListeners() {
     chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !changes.statistics) return;
         // A reset in another window must also remove the old URLs from a hidden table.
-        if (!changes.statistics.newValue?.general?.totalRefreshes) clearStatistics();
-        if (pendingRead) loadStatistics();
-        else refreshVisibleStatistics();
+        if (!changes.statistics.newValue?.general?.totalRefreshes) {
+            clearStatistics();
+            if (pendingRead) queuedRead = 'replace';
+        }
+        refreshVisibleStatistics();
     });
 
     // Export statistics
@@ -172,18 +174,21 @@ async function sendStatsMessage(message, { attempts = 4 } = {}) {
 /** Avoid reading and sorting the entire history in background pages. */
 function refreshVisibleStatistics() {
     if (!document.hidden && document.getElementById('tab-statistics').classList.contains('active')) {
-        loadStatistics();
+        // An ordinary increment may follow the current snapshot. Waiting for
+        // a quiet period here would starve exports from a busy browser.
+        if (pendingRead) queuedRead ??= 'refresh';
+        else loadStatistics();
     }
 }
 
 /**
- * Share a read across overlapping requests. A write or export during a read
+ * Share a read across overlapping requests. A reset or export during a read
  * requires another snapshot before any caller can use the result.
  * @returns {Promise<object|null>} Latest worker snapshot, or null on failure.
  */
 function loadStatistics() {
     if (pendingRead) {
-        readAgain = true;
+        queuedRead = 'replace';
     } else {
         if (!statisticsData) showLoadingState();
         pendingRead = readStatistics();
@@ -191,14 +196,14 @@ function loadStatistics() {
     return pendingRead;
 }
 
-/** Discard replies overtaken by a refresh or reset, including late failures. */
+/** Discard replies overtaken by an export or reset, including late failures. */
 async function readStatistics() {
     try {
         do {
-            readAgain = false;
+            queuedRead = null;
             try {
                 const { statistics } = await sendStatsMessage({ action: 'getStatistics', period: 'all' });
-                if (readAgain) continue;
+                if (queuedRead === 'replace') continue;
                 if (!statistics?.general || !statistics.urls || !statistics.daily) {
                     throw new Error('Missing statistics');
                 }
@@ -207,15 +212,16 @@ async function readStatistics() {
                 renderUrlsTable();
                 return statistics;
             } catch (error) {
-                if (readAgain) continue;
+                if (queuedRead === 'replace') continue;
                 console.error('Error loading statistics:', error);
                 clearStatistics();
                 showErrorState();
                 return null;
             }
-        } while (readAgain);
+        } while (queuedRead === 'replace');
     } finally {
         pendingRead = null;
+        if (queuedRead === 'refresh') refreshVisibleStatistics();
     }
 }
 

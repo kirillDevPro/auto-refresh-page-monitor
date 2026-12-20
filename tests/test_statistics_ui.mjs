@@ -143,4 +143,25 @@ assert.equal(table.children.length, 0);
 update(1);
 await flush();
 assert.equal(total.textContent, '1', 'recover after the next valid storage write');
-console.log('Statistics UI: 7 passed, 0 failed');
+
+// A stream of increments cannot starve the download or keep reading when hidden.
+const exporting = blockNext = Promise.withResolvers();
+const underLoad = get('export-statistics').click();
+const followUp = blockNext = Promise.withResolvers();
+const beforeBurst = reads;
+for (let n = 2; n <= 11; n++) update(n);
+exporting.resolve();
+await flush();
+assert.equal(downloads.length, 3, 'a successful post-click read can finish before the next update');
+await underLoad;
+assert.equal(reads, beforeBurst + 1, 'coalesce increments into one follow-up read');
+document.hidden = true;
+update(12);
+followUp.resolve();
+await flush();
+assert.equal(reads, beforeBurst + 1, 'a hidden page must stop following writes');
+document.hidden = false;
+document.visibilitychange();
+await flush();
+assert.equal(total.textContent, '12');
+console.log('Statistics UI: 8 passed, 0 failed');
