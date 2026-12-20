@@ -16,6 +16,8 @@ function uiLocale() {
 }
 
 let statisticsData = null;
+let pendingRead = null;
+let readAgain = false;
 
 // Pagination
 let currentPage = 1;
@@ -45,7 +47,7 @@ let paginationFirstBtn, paginationPrevBtn, paginationNextBtn, paginationLastBtn;
 export function initializeStatisticsUI() {
     initializeDOMElements();
     setupEventListeners();
-    loadStatistics();
+    refreshVisibleStatistics();
 }
 
 /**
@@ -86,7 +88,15 @@ function initializeDOMElements() {
  * pagination navigation buttons, and initializes table-header sorting.
  */
 function setupEventListeners() {
-    // The period-selection controls were removed, so their handlers are no longer needed.
+    document.querySelector('[data-tab="tab-statistics"]').addEventListener('click', refreshVisibleStatistics);
+    document.addEventListener('visibilitychange', refreshVisibleStatistics);
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes.statistics) return;
+        // A reset in another window must also remove the old URLs from a hidden table.
+        if (!changes.statistics.newValue?.general?.totalRefreshes) clearStatistics();
+        if (pendingRead) loadStatistics();
+        else refreshVisibleStatistics();
+    });
 
     // Export statistics
     if (exportStatisticsBtn) {
@@ -159,52 +169,78 @@ async function sendStatsMessage(message, { attempts = 4 } = {}) {
     throw lastError;
 }
 
-/**
- * Loads all-time statistics from the background (with retry), stores them in
- * the module-level cache, and renders the dashboard. Falls back to default
- * empty statistics if the response lacks data; shows an error state if every
- * retry fails.
- */
-async function loadStatistics() {
-    try {
-        showLoadingState();
-
-        // Fetch all-time statistics from the background (retry against the cold-start / SW-replacement race)
-        const response = await sendStatsMessage({
-            action: 'getStatistics',
-            period: 'all'
-        });
-
-        statisticsData = (response && response.statistics) ? response.statistics : getDefaultStatistics();
-
-        renderStatistics();
-        hideLoadingState();
-    } catch (error) {
-        console.error('Error loading statistics:', error);
-        hideLoadingState();
-        showErrorState();
+/** Avoid reading and sorting the entire history in background pages. */
+function refreshVisibleStatistics() {
+    if (!document.hidden && document.getElementById('tab-statistics').classList.contains('active')) {
+        loadStatistics();
     }
 }
 
 /**
- * Renders the dashboard from the cached statisticsData: the summary cards and
- * the URL table. No-op if no statistics are loaded.
+ * Share a read across overlapping requests. A write or export during a read
+ * requires another snapshot before any caller can use the result.
+ * @returns {Promise<object|null>} Latest worker snapshot, or null on failure.
  */
-function renderStatistics() {
-    if (!statisticsData) return;
+function loadStatistics() {
+    if (pendingRead) {
+        readAgain = true;
+    } else {
+        if (!statisticsData) showLoadingState();
+        pendingRead = readStatistics();
+    }
+    return pendingRead;
+}
 
-    renderGeneralStats();
-    renderUrlsTable();
+/** Discard replies overtaken by a refresh or reset, including late failures. */
+async function readStatistics() {
+    try {
+        do {
+            readAgain = false;
+            try {
+                const { statistics } = await sendStatsMessage({ action: 'getStatistics', period: 'all' });
+                if (readAgain) continue;
+                if (!statistics?.general || !statistics.urls || !statistics.daily) {
+                    throw new Error('Missing statistics');
+                }
+                statisticsData = statistics;
+                renderGeneralStats();
+                renderUrlsTable();
+                return statistics;
+            } catch (error) {
+                if (readAgain) continue;
+                console.error('Error loading statistics:', error);
+                clearStatistics();
+                showErrorState();
+                return null;
+            }
+        } while (readAgain);
+    } finally {
+        pendingRead = null;
+    }
+}
+
+/** Drop all cached and displayed history after a reset or failed read. */
+function clearStatistics() {
+    statisticsData = null;
+    allUrls = [];
+    totalItems = 0;
+    currentPage = 1;
+    if (urlsTableBody) urlsTableBody.innerHTML = '';
+    for (const element of [refreshesChangeEl, intervalTrendEl, urlsChangeEl, storageUsageTextEl]) {
+        if (element) element.textContent = '';
+    }
+    hidePagination();
+    showLoadingState();
 }
 
 /**
  * Renders the summary cards: total refreshes, average interval, unique URLs,
  * the today/trend change indicators, and the storage-usage text.
  */
-async function renderGeneralStats() {
+function renderGeneralStats() {
     try {
         // Compute the summary statistics
-        const summary = await calculateSummaryStatistics(statisticsData);
+        const summary = calculateSummaryStatistics(statisticsData);
 
         // Total number of refreshes
         if (totalRefreshesEl) {
@@ -289,13 +325,14 @@ function renderChanges(summary) {
  * header sort indicators.
  */
 function renderUrlsTable() {
-    if (!urlsTableBody || !statisticsData.urls) return;
+    if (!urlsTableBody || !statisticsData?.urls) return;
 
     // Prepare all URLs for pagination, with sorting
     allUrls = Object.entries(statisticsData.urls);
     sortUrls();
 
     totalItems = allUrls.length;
+    currentPage = Math.min(currentPage, Math.max(1, Math.ceil(totalItems / itemsPerPage)));
 
     // Clear the table
     urlsTableBody.innerHTML = '';
@@ -353,20 +390,16 @@ function renderUrlsTable() {
     updateSortIndicators();
 }
 
-/**
- * Exports the cached statistics as a downloaded JSON file. Shows an error
- * toast (rather than emitting "statistics": null) if no statistics are loaded.
- */
+/** Export a fresh worker snapshot. Never fall back to previously displayed URLs. */
 async function exportStatistics() {
-    // If a prior statistics load failed (all retries exhausted) statisticsData is still null —
-    // instead of silently emitting a file with "statistics": null, we show an error.
-    if (!statisticsData) {
+    const statistics = await loadStatistics();
+    if (!statistics) {
         showNotification(t('stat_export_error'), 'error');
         return;
     }
     try {
         const exportData = {
-            statistics: statisticsData,
+            statistics,
             exportDate: new Date().toISOString(),
             period: t('all_time'),
             version: '1.0.0'
@@ -425,9 +458,9 @@ async function resetStatistics() {
  * the raw statistics data: overall totals plus today's accumulated counts and
  * the storage usage/quota reported by the background.
  * @param {object} data - The raw statistics object (general/daily/urls).
- * @returns {Promise<object>} Summary fields used by the render functions.
+ * @returns {object} Summary fields used by the render functions.
  */
-async function calculateSummaryStatistics(data) {
+function calculateSummaryStatistics(data) {
     const today = new Date().toISOString().split('T')[0];
     const todayStats = data.daily[today] || { refreshes: 0, activeTime: 0, urls: {} };
 
@@ -515,26 +548,6 @@ function truncateUrl(url, maxLength) {
 }
 
 /**
- * Returns an empty default statistics object used when the background has no
- * data to report.
- * @returns {object} Default statistics (general/daily/urls/intervals).
- */
-function getDefaultStatistics() {
-    return {
-        general: {
-            totalRefreshes: 0,
-            extensionStartTime: Date.now(),
-            totalActiveTime: 0,
-            averageInterval: 0,
-            lastResetDate: Date.now()
-        },
-        daily: {},
-        urls: {},
-        intervals: {}
-    };
-}
-
-/**
  * Shows loading placeholders by setting every .stat-value element to '...'.
  */
 function showLoadingState() {
@@ -543,14 +556,6 @@ function showLoadingState() {
     loadingElements.forEach(el => {
         if (el) el.textContent = '...';
     });
-}
-
-/**
- * Hides the loading state. No-op: the rendered data has already replaced the
- * placeholders by the time this is called.
- */
-function hideLoadingState() {
-    // Hide loading indicators (data has already been rendered)
 }
 
 /**
@@ -743,8 +748,6 @@ function handleSort(columnKey, columnType) {
     // Reset to the first page when the sort changes
     currentPage = 1;
 
-    // Re-sort and re-render
-    sortUrls();
     renderUrlsTable();
 }
 
@@ -839,6 +842,3 @@ function updateSortIndicators() {
         }
     });
 }
-
-// Export functions for use in other modules
-export { loadStatistics, renderStatistics };
