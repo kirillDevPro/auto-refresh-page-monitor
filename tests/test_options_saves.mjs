@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { Element, reset, local, sync, writes, messages, notices } from './fixtures/options.mjs';
 import { setupUrlRulesHandlers } from '../settings/settings.urlRules.js';
-import { loadGlobalSettings, setupGeneralSettingsHandlers, getGlobalSettings, saveAndApplyGlobalSettings } from '../settings/settings.global.js';
+import { loadGlobalSettings, setupGeneralSettingsHandlers, getGlobalSettings, saveAndApplyGlobalSettings, saveScheduledRefreshes } from '../settings/settings.global.js';
 
 const urlButton = new Element();
 const allow = new Element();
@@ -21,6 +21,7 @@ console.error = () => {};
 /** Test each handler with the same original values. */
 async function check(label, run) {
     reset();
+    allow.value = deny.value = allow.defaultValue = deny.defaultValue = '';
     await loadGlobalSettings(null, sound, restore, null, allow, deny);
     try {
         await run();
@@ -65,6 +66,8 @@ await check('URL list writes skip sync and show success only after persistence',
     assert.deepEqual(writes, ['local']);
     assert.deepEqual(local.globalLists.blacklist, ['new', 'other']);
     assert.deepEqual(local.globalLists.whitelist, ['allow']);
+    assert.equal(allow.value, 'allow');
+    assert.equal(deny.value, 'new\nother');
     assert.ok(notices.at(-1).includes('url_rules_saved'));
 });
 
@@ -152,6 +155,47 @@ await check('a rollback leaves a concurrent edit intact', async () => {
     };
     assert.equal(await saveAndApplyGlobalSettings({ theme: 'light', blacklist: ['new'] }), false);
     assert.deepEqual(local.globalLists.blacklist, ['newer']);
+});
+
+await check('a later schedule edit does not prevent rollback of a failed list import', async () => {
+    const rule = { id: 'later', url: 'later.test', interval: 60, enabled: true };
+    chrome.storage.sync.set = async () => {
+        local.globalLists.scheduledRefreshes = [rule];
+        throw new Error('test sync quota');
+    };
+    assert.equal(await saveAndApplyGlobalSettings({ theme: 'light', blacklist: ['new'] }), false);
+    assert.deepEqual(local.globalLists.blacklist, ['old']);
+    assert.deepEqual(local.globalLists.scheduledRefreshes, [rule]);
+});
+
+await check('editing one URL list cannot erase the other list from a newer save', async () => {
+    local.globalLists.whitelist = ['elsewhere.test'];
+    deny.value = 'deny.test';
+    await urlButton.click();
+    assert.deepEqual(local.globalLists.whitelist, ['elsewhere.test']);
+    assert.deepEqual(local.globalLists.blacklist, ['deny.test']);
+});
+
+await check('a draft entered after a save survives its delayed reload', async () => {
+    deny.value = 'first.test';
+    const save = urlButton.click();
+    deny.value += '\nsecond.test';
+    await save;
+    await loadGlobalSettings(null, sound, restore, null, allow, deny);
+    assert.equal(deny.value, 'first.test\nsecond.test');
+    assert.deepEqual(local.globalLists.blacklist, ['first.test']);
+    await urlButton.click();
+    assert.deepEqual(local.globalLists.blacklist, ['first.test', 'second.test']);
+});
+
+await check('corrupt entries cannot block edits to an otherwise valid rule', async () => {
+    const rule = { id: 'valid', url: 'valid.test', interval: 60, enabled: true };
+    local.globalLists.scheduledRefreshes = [null, rule];
+    await loadGlobalSettings();
+    const ok = await saveScheduledRefreshes(rules => rules.map(item =>
+        item.id === rule.id ? { ...item, enabled: false } : item));
+    assert.equal(ok, true);
+    assert.deepEqual(getGlobalSettings('scheduledRefreshes'), [{ ...rule, enabled: false }]);
 });
 
 await check('a preference reload preserves a draft in the URL editor', async () => {

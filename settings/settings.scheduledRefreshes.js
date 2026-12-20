@@ -7,7 +7,7 @@
 import { getGlobalSettings, saveScheduledRefreshes } from './settings.global.js';
 import { t } from './chromeI18n.js';
 import { formatIntervalLong } from './timeFormat.js';
-import { showConfirm } from './modal.js';
+import { showConfirm, showToast } from './modal.js';
 import { openScheduleModal } from './scheduleModal.js';
 import { refreshModeLabel } from './refreshModes.js';
 import { jitterModeLabel } from './jitterModes.js';
@@ -133,18 +133,16 @@ export function initializeScheduledRefreshesUI(elements) {
  * an existing rule (runtime grammar), and the max-schedules limit when adding.
  * @param {Object} data - Candidate schedule data from the modal.
  * @param {string|null} excludeId - Existing rule id to skip during duplicate and overlap checks in edit mode.
+ * @param {object[]} [list] - Latest rules when rechecking a queued edit.
  * @returns {string|null} Localized error message when invalid (exact duplicate wins over overlap), otherwise null.
  */
-function validateScheduleData(data, excludeId) {
+function validateScheduleData(data, excludeId, list = getGlobalSettings('scheduledRefreshes')) {
     if (!data.url) {
         return t('invalid_schedule_url');
     }
     if (!isValidScheduleInterval(data.interval)) {
         return t('schedule_time_hint');
     }
-
-    const currentSettings = getGlobalSettings();
-    const list = currentSettings.scheduledRefreshes || [];
 
     // Duplicate/overlap checks run only when the URL is new or changed. Editing a rule without
     // changing its URL (an interval/mode/enabled edit) cannot introduce a NEW conflict, and a
@@ -189,6 +187,21 @@ function validateScheduleData(data, excludeId) {
     return null;
 }
 
+/** Another options page may have changed the list since the dialog validated its fields. */
+function saveRule(data, id = null) {
+    return saveScheduledRefreshes(rules => {
+        const error = validateScheduleData(data, id, rules);
+        if (error) {
+            showToast(error, 'error');
+            return null;
+        }
+        if (id !== null) return rules.map(rule => rule.id === id ? { ...rule, ...data } : rule);
+        let nextId = Date.now();
+        while (rules.some(rule => rule.id === String(nextId))) nextId++;
+        return [...rules, { ...data, id: String(nextId) }];
+    });
+}
+
 /**
  * Open the schedule modal in add mode; on confirm, append a new rule (with a
  * timestamp-based id and the chosen url/interval/enabled/refreshMode/jitterMode/recoverMode) to
@@ -204,8 +217,7 @@ async function openAddScheduleModal() {
     });
     if (!result) return;
 
-    const rule = { ...result, id: Date.now().toString() };
-    if (await saveScheduledRefreshes(rules => [...rules, rule])) {
+    if (await saveRule(result)) {
         currentSchedulePage = 1;
         refreshAfterMutation();
     }
@@ -237,8 +249,7 @@ async function openEditScheduleModal(id) {
     });
     if (!result) return;
 
-    if (await saveScheduledRefreshes(rules => rules.map(rule =>
-        rule.id === id ? { ...rule, ...result } : rule))) {
+    if (await saveRule(result, id)) {
         refreshAfterMutation();
     }
 }

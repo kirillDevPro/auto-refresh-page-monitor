@@ -88,6 +88,11 @@ export function loadGlobalSettings(...controls) {
     return enqueueSettings(() => readAndApplyGlobalSettings(...controls));
 }
 
+/** Use the same editable rules for rendering and queued edits of older profiles. */
+function editableRules(rules) {
+    return Array.isArray(rules) ? rules.filter(rule => typeof rule?.url === 'string') : [];
+}
+
 /**
  * Load globalSettings from hybrid storage and apply it to the General-tab UI.
  * Merges sync.globalSettings (small prefs) with local.globalLists (rule lists),
@@ -144,8 +149,7 @@ async function readAndApplyGlobalSettings(
         // Ensure arrays are always arrays even if loaded data is missing them
         whitelist: Array.isArray(listsPart.whitelist) ? listsPart.whitelist.filter(s => typeof s === 'string') : [],
         blacklist: Array.isArray(listsPart.blacklist) ? listsPart.blacklist.filter(s => typeof s === 'string') : [],
-        scheduledRefreshes: Array.isArray(listsPart.scheduledRefreshes)
-            ? listsPart.scheduledRefreshes.filter(rule => typeof rule?.url === 'string') : []
+        scheduledRefreshes: editableRules(listsPart.scheduledRefreshes)
     };
 
     // Same rule as background/settings.js: jitter on by default only for fresh installs; existing
@@ -195,16 +199,15 @@ async function readAndApplyGlobalSettings(
             btn.classList.toggle('active', Number(btn.dataset.percent) === jitterPct);
         });
     }
-    // A preference change also triggers a reload. Only replace URL drafts
-    // when the corresponding saved list has actually changed.
+    // Keep unsaved typing across delayed reloads, including text entered
+    // after clicking Save. The default value tracks the persisted list.
     for (const [field, patterns] of [[whitelistUrlsTextarea, globalSettings.whitelist],
         [blacklistUrlsTextarea, globalSettings.blacklist]]) {
         if (!field) continue;
         const text = patterns.join('\n');
-        if (field.defaultValue !== text) {
-            field.defaultValue = text;
-            field.value = text;
-        }
+        const dirty = field.value !== field.defaultValue;
+        field.defaultValue = text;
+        if (!dirty) field.value = text;
     }
     
     // Populate the language dropdown and set the selected language
@@ -231,7 +234,7 @@ export function saveAndApplyGlobalSettings(changes) {
 
 /**
  * Apply a rule edit to the latest list inside the same queue as other saves.
- * @param {(rules: object[]) => object[]} edit - Return the replacement rules.
+ * @param {(rules: object[]) => object[]|null} edit - Return replacement rules, or null to cancel.
  * @returns {Promise<boolean>}
  */
 export function saveScheduledRefreshes(edit) {
@@ -257,8 +260,8 @@ function sameStoredValue(a, b) {
 
 /**
  * Keep the only legacy copy until local storage is durable. For a profile
- * spanning both stores, undo a failed second write only if no other page
- * has changed the lists in the meantime.
+ * spanning both stores, undo only the written fields that no other page
+ * has changed in the meantime.
  */
 async function persistSettings(patch, editRules) {
     const syncPatch = pickKeys(patch, SYNC_KEYS);
@@ -272,7 +275,8 @@ async function persistSettings(patch, editRules) {
         if (editRules || Object.keys(localPatch).length) {
             previousLists = await readLists(prefs);
             if (editRules) {
-                localPatch.scheduledRefreshes = editRules(previousLists.scheduledRefreshes || []);
+                localPatch.scheduledRefreshes = editRules(editableRules(previousLists.scheduledRefreshes));
+                if (!localPatch.scheduledRefreshes) return false;
             }
             lists = { ...pickKeys(DEFAULTS, LOCAL_KEYS), ...previousLists, ...localPatch };
             await chrome.storage.local.set({ globalLists: lists });
@@ -285,8 +289,10 @@ async function persistSettings(patch, editRules) {
             } catch (error) {
                 if (lists) {
                     const { globalLists } = await chrome.storage.local.get('globalLists');
-                    if (sameStoredValue(globalLists, lists)) {
-                        await chrome.storage.local.set({ globalLists: { ...pickKeys(DEFAULTS, LOCAL_KEYS), ...previousLists } });
+                    const restore = Object.keys(localPatch).filter(key => sameStoredValue(globalLists?.[key], lists[key]));
+                    if (restore.length) {
+                        for (const key of restore) globalLists[key] = previousLists[key] ?? DEFAULTS[key];
+                        await chrome.storage.local.set({ globalLists });
                     }
                 }
                 throw error;
