@@ -12,7 +12,7 @@ import { getGlobalAppSettings, loadGlobalSettings, isGlobalSettingsLoaded, ensur
 import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { updateIcon, ensureBadgeTimer, isTabClosed } from './iconController.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
-import { isRefreshInFlight, ownsReloadMarker } from './inFlightTabs.js';
+import { isRefreshInFlight } from './inFlightTabs.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
 
@@ -232,8 +232,6 @@ async function restoreManualTimer(tabId, url, settings) {
             jitterPercent: settings.jitterPercent
         });
     }
-    // A worker killed during reload may have missed the completion event.
-    if (!ownsReloadMarker(tabId)) settings.isAutoRefresh = false;
     await updateTabStorageAndState(tabId, settings);
     await updateIcon(tabId, settings.isPaused ? 'paused' : 'active', settings.interval);
     if (logActivityFunc) logActivityFunc(tabId, `Auto-restored timer for ${url} (Interval: ${settings.interval}s)`);

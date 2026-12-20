@@ -510,6 +510,31 @@ await check(39, 'a rounded resume deadline still supersedes an old periodic deli
     assert.ok(alarms.has(name));
 });
 
+await check(41, 'a stale badge read cannot preempt a restart with a stale arming stamp', async id => {
+    await startRefreshForTab(id, { interval: 120, jitterMode: 'off' });
+    const name = tabAlarmName(id);
+    alarms.get(name).scheduledTime = Date.now() - 1500;
+    local['tab_' + id + '_lastArmed'] = Date.now() - 121500;
+    chrome.alarms.get = async key => {
+        const old = await getAlarm(key);
+        chrome.alarms.get = getAlarm;
+        alarms.set(name, { ...old, scheduledTime: Date.now() + 120000 });
+        return old;
+    };
+    await forceCheckAlarmForTab(id);
+    assert.equal(reloads.filter(event => event.id === id).length, 0);
+});
+
+await check(40, 'a transient tab lookup failure preserves the next one-shot', async id => {
+    chrome.tabs.get = async () => { throw new Error('Temporary tab lookup failure'); };
+    await fire(id);
+    assert.equal(reloads.filter(event => event.id === id).length, 0);
+    assert.ok(alarms.get(tabAlarmName(id))?.scheduledTime > Date.now());
+    chrome.tabs.get = getTab;
+    await fire(id);
+    assert.equal(reloads.filter(event => event.id === id).length, 1);
+});
+
 for (const seconds of [45, 120]) {
     await check(seconds + 50, 'Chrome delivers during a badge rescue, interval=' + seconds, async id => {
         await startRefreshForTab(id, { interval: seconds, jitterMode: 'off' });

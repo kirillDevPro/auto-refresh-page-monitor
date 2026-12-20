@@ -173,6 +173,16 @@ await check('startup clears a stale reload marker even when a delivered refresh 
     }
 });
 
+await check('a late startup scan preserves the current automatic reload until completion', async () => {
+    tabs.set(17, { id: 17, url });
+    await loadGlobalSettings();
+    await startRefreshForTab(17, { interval: 45, jitterMode: 'off' });
+    await fire(17);
+    assert.equal(local.tab_17.isAutoRefresh, true);
+    await reapplyTimersOnStartup();
+    assert.equal(local.tab_17.isAutoRefresh, true);
+});
+
 await check('unchanged rules restore missing badges without rewriting tab state', async () => {
     local.globalLists.scheduledRefreshes = Array.from({ length: 200 }, (_, i) =>
         ({ ...rule, url: i === 199 ? rule.url : 'other.example/path-' + i }));

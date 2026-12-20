@@ -38,6 +38,7 @@ let checkReconnectFunc;
 
 // Deduplication map for double-delivery from missed-alarm checks and real onAlarm events.
 const recentlyRefreshedTabs = new Map(); // tabId -> timestamp (ms)
+const badgeRescues = new Map(); // tabId -> Chrome delivery observed while the badge owns the lock
 let lastDedupCleanup = Date.now();
 let missedAlarmCheckInProgress = false;
 // Re-entrancy guard for the vanished-alarm watchdog (a sweep separate from missedAlarm).
@@ -101,6 +102,7 @@ const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
     if (force && live?.scheduledTime === alarm.scheduledTime) {
         await chrome.alarms.clear(alarm.name);
     } else {
+        if (force && !badgeRescues.get(tabId)) return;
         // Chrome may have delivered the very same alarm while the badge
         // held the lock. Handle the consumed one-shot or advanced period
         // here, subject to the same replacement checks as a real delivery.
@@ -121,7 +123,13 @@ const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
         await rescheduleAfterFire(tabId, settings);
         return;
     }
-    const { url } = await chrome.tabs.get(tabId);
+    let url;
+    try {
+        ({ url } = await chrome.tabs.get(tabId));
+    } catch (error) {
+        if (!isTabNotFoundError(error)) await rescheduleAfterFire(tabId, settings);
+        throw error;
+    }
     if (settings.isScheduled && url && urlMatchesAnyEnabledScheduleFunc &&
         !urlMatchesAnyEnabledScheduleFunc(url) && deactivateScheduledTabFunc) {
         await deactivateScheduledTabFunc(tabId, settings,
@@ -261,7 +269,11 @@ async function handleAlarm(alarm, opts = {}) {
 
     // Only the owner of the reload lock may clear an overdue alarm. If
     // recovery is busy, leave the alarm intact for the next badge tick.
-    if (!tryAcquireTab(tabId, true)) return;
+    if (!tryAcquireTab(tabId, true)) {
+        if (!opts.clearBeforeReschedule && !opts.synthetic && badgeRescues.has(tabId)) badgeRescues.set(tabId, true);
+        return;
+    }
+    if (opts.clearBeforeReschedule) badgeRescues.set(tabId, false);
     try {
         await ensureGlobalSettingsLoaded('refreshAlarm');
         const fire = await inspectFire(tabId, alarm, opts.clearBeforeReschedule);
@@ -283,6 +295,7 @@ async function handleAlarm(alarm, opts = {}) {
             console.warn(`Refresh alarm failed for tab ${tabId}:`, error.message);
         }
     } finally {
+        badgeRescues.delete(tabId);
         releaseTab(tabId);
     }
 }
@@ -386,7 +399,7 @@ async function checkAndHandleMissedAlarms() {
                 name: alarm.name,
                 scheduledTime: alarm.scheduledTime,
                 periodInMinutes: alarm.periodInMinutes
-            });
+            }, { synthetic: true });
         }
     } catch (error) {
         console.error('Error checking for missed alarms:', error);

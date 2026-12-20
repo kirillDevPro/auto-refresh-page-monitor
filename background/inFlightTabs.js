@@ -21,7 +21,7 @@ const inFlight = new Map();
  */
 export function tryAcquireTab(tabId, refresh = false) {
     if (inFlight.has(tabId)) return false;
-    inFlight.set(tabId, { refresh, cancelled: false, marked: false });
+    inFlight.set(tabId, { refresh, cancelled: false });
     return true;
 }
 
@@ -44,18 +44,6 @@ export function isReloadCancelled(tabId) {
 export function isRefreshInFlight(tabId) {
     const owner = inFlight.get(tabId);
     return !!owner?.refresh && !owner.cancelled;
-}
-
-/** Distinguish this worker's active reload from a marker left by a dead one. */
-export function noteReloadMarker(tabId) {
-    const owner = inFlight.get(tabId);
-    if (owner) owner.marked = true;
-}
-
-/** Whether the current owner set the durable automatic-load marker. */
-export function ownsReloadMarker(tabId) {
-    const owner = inFlight.get(tabId);
-    return !!owner?.marked && !owner.cancelled;
 }
 
 /**
