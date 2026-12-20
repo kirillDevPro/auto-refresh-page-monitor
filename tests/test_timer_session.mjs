@@ -1,15 +1,17 @@
 /** Browser restarts can assign a different id to every restored tab. */
 import assert from 'node:assert/strict';
-import { tabs, alarms, local, sync, badges } from './fixtures/worker.mjs';
+import { tabs, alarms, local, sync, badges, fire, reloads } from './fixtures/worker.mjs';
 import { tabAlarmName, recoverAlarmName } from '../background/constants.js';
 import { initializeStateManagement, clearTabState, getTabState } from '../background/state.js';
 import { clearBadgeTimer, updateIconBadge } from '../background/iconController.js';
 import { loadGlobalSettings } from '../background/settings.js';
-import { applyScheduledRefreshIfNeeded, reapplyTimersOnStartup } from '../background/scheduler.js';
+import { applyScheduledRefreshIfNeeded, reapplyTimersOnStartup, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from '../background/scheduler.js';
+import { initializeAlarmHandler, checkAndRearmOrphanedAlarms } from '../background/alarmHandler.js';
 import { initializeTabLifecycleHandlers } from '../background/tabLifecycle.js';
 import { startRefreshForTab, pauseRefreshForTab, stopRefreshForTab, resumeRefreshForTab } from '../background/messageHandler.js';
 
 initializeStateManagement({ updateIconBadge });
+initializeAlarmHandler({ urlMatchesAnyEnabledSchedule, deactivateScheduledTab });
 initializeTabLifecycleHandlers({ applyScheduledRefreshIfNeeded });
 const base = 'https://restore.example/';
 const rule = { url: base + 'rule*', enabled: true, interval: 90, jitterMode: 'off' };
@@ -175,6 +177,13 @@ try {
     await applyScheduledRefreshIfNeeded(17, open(17, 'removed-rule').url);
     assert.ok(local.tab_17.isScheduled);
     local.globalLists.scheduledRefreshes = [rule];
+    open(23, 'short');
+    open(24, 'long');
+    open(25, 'same-id');
+    await startRefreshForTab(23, { interval: 45, jitterMode: 'off' });
+    await startRefreshForTab(24, { interval: 3600, jitterMode: 'off' });
+    await startRefreshForTab(25, { interval: 45, jitterMode: 'off' });
+    const oldAlarm = { ...alarms.get(tabAlarmName(23)), scheduledTime: Date.now() };
     local.tab_1_recovery = { count: 2, nextAt: Date.now() };
     local.tab_1_loadStartedAt = Date.now();
     alarms.set(recoverAlarmName(1), { name: recoverAlarmName(1) });
@@ -204,13 +213,26 @@ try {
     open(115, 'rule-override');
     open(16, 'unchanged');
     open(117, 'removed-rule');
+    open(23, 'long');
+    open(24, 'short');
+    open(25, 'same-id');
     const blank = { ...loadingRule, url: 'about:blank', pendingUrl: undefined };
     const firstRead = getTabState(102);
+    const deliveries = Promise.all([fire(23), fire(24), fire(25)]);
     const oldCompletion = chrome.tabs.onUpdated.fire(103, { status: 'complete' }, blank);
     const currentCompletion = chrome.tabs.onUpdated.fire(103, { status: 'complete' }, loadingRule);
-    await Promise.all([oldCompletion, currentCompletion]);
-    await reapplyTimersOnStartup();
+    await Promise.all([oldCompletion, currentCompletion, deliveries, reapplyTimersOnStartup()]);
 
+    await check('old deliveries for exchanged ids must not reload the new occupants', async () => {
+        assert.equal((await getTabState(23)).interval, 3600);
+        assert.equal((await getTabState(24)).interval, 45);
+        assert.deepEqual(reloads.map(r => r.id), [25], 'the surviving delivery must still run once');
+        assert.equal((await getTabState(23)).refreshCount, 0);
+        assert.ok(alarms.get(tabAlarmName(23)).scheduledTime > Date.now() + 3500000);
+        assert.ok(alarms.get(tabAlarmName(24)).scheduledTime > Date.now() + 40000);
+        await chrome.alarms.onAlarm.fire(oldAlarm);
+        assert.deepEqual(reloads.map(r => r.id), [25]);
+    });
     await check('the first popup read waits for remapping', async () => {
         assert.equal((await firstRead).isPaused, true);
     });
@@ -247,6 +269,42 @@ try {
         assert.equal((await getTabState(115)).isScheduled, false);
         assert.equal((await getTabState(115)).interval, 75);
     });
+    local.globalLists.scheduledRefreshes = [{ ...rule, url: base + 'rule-pending', interval: 45 }, rule];
+    await loadGlobalSettings();
+    for (const stage of ['fire', 'target', 'orphan']) {
+        await check('a pending schedule survives a temporary blank page during ' + stage, async () => {
+            const id = { fire: 131, target: 132, orphan: 133 }[stage];
+            const tab = open(id, 'rule-pending');
+            await applyScheduledRefreshIfNeeded(id, tab.url);
+            const pending = { ...tab, url: 'about:blank', pendingUrl: tab.url, status: 'loading' };
+            const name = tabAlarmName(id);
+            assert.equal(alarms.get(name).periodInMinutes, undefined, 'exercise a consumed one-shot');
+            const { get } = chrome.tabs;
+            try {
+                if (stage === 'target') {
+                    chrome.tabs.get = async i => i === id && local['tab_' + id].isAutoRefresh ? pending : get(i);
+                } else {
+                    tabs.set(id, pending);
+                }
+                if (stage === 'orphan') {
+                    alarms.delete(name);
+                    local['tab_' + id + '_lastArmed'] = Date.now() - 300000;
+                    await checkAndRearmOrphanedAlarms();
+                } else {
+                    await fire(id);
+                }
+                assert.ok((await getTabState(id)).isActive);
+                assert.ok(alarms.has(name));
+                assert.equal(reloads.filter(event => event.id === id).length, 0);
+                assert.ok(!(await getTabState(id)).isAutoRefresh);
+                const other = open(id, 'outside');
+                await chrome.tabs.onUpdated.fire(id, { url: other.url }, other);
+                assert.ok(!(await getTabState(id)).isActive && !alarms.has(name));
+            } finally {
+                chrome.tabs.get = get;
+            }
+        });
+    }
     await check('SPA transitions and pending restored URLs use the right address', async () => {
         assert.ok((await getTabState(105)).isActive);
         assert.ok((await getTabState(113)).isActive);

@@ -4,12 +4,20 @@
  */
 import { tabAlarmName, recoverAlarmName } from './constants.js';
 import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js';
+import { cancelPendingReload } from './inFlightTabs.js';
 
 const SESSION_KEY = 'timerSessionReady';
 let preparation;
 let sessionReady = false;
 let upgrading = false;
 let browserStarted = false;
+const transferredAt = new Map();
+
+/** Ignore a delayed alarm queued for the previous occupant of a reused id. */
+export function predatesTimerTransfer(tabId, scheduledTime) {
+    const time = transferredAt.get(tabId);
+    return time !== undefined && scheduledTime < time;
+}
 
 /** Only an in-place extension upgrade can reuse live ids from a legacy version. */
 export function noteExtensionUpgrade() {
@@ -200,6 +208,14 @@ async function remapTimers() {
         // fails, a retry cannot give the same timer to a second identical URL.
         for (const key of remove) if (/^tab_\d+$/.test(key)) updates[key] = null;
         await chrome.storage.local.set(updates);
+        // A delivery may already hold the reload lock while waiting for this
+        // migration. Release its claim on the new timer before startup arms it.
+        for (const [key, state] of Object.entries(updates)) {
+            if (!state?.isActive) continue;
+            const id = Number(key.slice(4));
+            transferredAt.set(id, Date.now());
+            cancelPendingReload(id);
+        }
     }
     if (remove.length) await chrome.storage.local.remove(remove);
 }

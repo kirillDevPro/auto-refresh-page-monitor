@@ -12,6 +12,7 @@ import { updateIcon, markTabAsClosed, isTabClosed, ensureBadgeTimer } from './ic
 import { scheduleTabRefresh } from './alarmUtils.js';
 import { tryAcquireTab, releaseTab, isReloadCancelled, isTabInFlight } from './inFlightTabs.js';
 import { prepareReload } from './reload.js';
+import { isRefreshableUrl, predatesTimerTransfer, restoredPageUrl } from './timerSession.js';
 import { isUserActive, isTabFocused } from './activityGuard.js';
 import { ALARM_NAMES, TAB_ALARM_PREFIX, RECOVER_ALARM_PREFIX, tabAlarmName, clampInterval } from './constants.js';
 import { handleKeepaliveAlarm } from './lifecycle.js';
@@ -94,6 +95,7 @@ async function rescheduleAfterFire(tabId, tabSettings) {
 const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
     if (isTabClosed(tabId) || isReloadCancelled(tabId)) return;
     const settings = await getTabState(tabId);
+    if (isReloadCancelled(tabId)) return;
     if (!settings.isActive || settings.isPaused) {
         await chrome.alarms.clear(alarm.name);
         return;
@@ -123,20 +125,23 @@ const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
         await rescheduleAfterFire(tabId, settings);
         return;
     }
-    let url;
+    let tab;
     try {
-        ({ url } = await chrome.tabs.get(tabId));
+        tab = await chrome.tabs.get(tabId);
     } catch (error) {
         if (!isTabNotFoundError(error)) await rescheduleAfterFire(tabId, settings);
         throw error;
     }
+    const url = restoredPageUrl(tab);
     if (settings.isScheduled && url && urlMatchesAnyEnabledScheduleFunc &&
         !urlMatchesAnyEnabledScheduleFunc(url) && deactivateScheduledTabFunc) {
         await deactivateScheduledTabFunc(tabId, settings,
             `Deactivated scheduled refresh — tab no longer matches any rule: ${url}`);
         return;
     }
-    return { settings, url };
+    // Match a pending page for schedule retention only. Reloads require a
+    // committed web URL, so a placeholder simply skips this cycle.
+    return { settings, url: tab.url };
 });
 
 /**
@@ -162,6 +167,7 @@ const finalizeAfterFire = serializeTabUpdates(async (tabId, success) => {
  *     undefined for a skipped cycle.
  */
 async function refreshIfAllowed(tabId, { settings, url }) {
+    if (!isRefreshableUrl(url)) return;
     if (!isAllowedByUrlRules(url)) {
         if (logActivityFunc) logActivityFunc(tabId, `Skipped refresh for ${url} due to rules.`);
         return;
@@ -261,6 +267,7 @@ async function handleAlarm(alarm, opts = {}) {
     if (!Number.isInteger(tabId) || tabId <= 0) {
         return;
     }
+    if (predatesTimerTransfer(tabId, alarm.scheduledTime)) return;
 
     if (isTabClosed(tabId)) {
         if (cleanupRefresherFunc) await cleanupRefresherFunc(tabId).catch(() => {});
@@ -495,7 +502,7 @@ export async function checkAndRearmOrphanedAlarms() {
             if (!tab || !Number.isInteger(tab.id) || tab.id <= 0) continue;
 
             try {
-                await checkOrphanedTab(tab.id, tab.url, now);
+                await checkOrphanedTab(tab.id, restoredPageUrl(tab), now);
             } catch (error) {
                 console.warn(`Orphan check failed for tab ${tab.id}:`, error.message);
             }

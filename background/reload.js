@@ -7,6 +7,7 @@ import { isTabClosed } from './iconController.js';
 import { claimReloadStart, interruptPreparingReload, isReloadCancelled } from './inFlightTabs.js';
 import { isAllowedByUrlRules, resolveRecoverMode } from './settings.js';
 import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
+import { restoredPageUrl } from './timerSession.js';
 
 /** Mark an extension-initiated load so completion preserves the countdown. */
 const markReload = serializeTabUpdates(async tabId => {
@@ -27,9 +28,11 @@ const checkTarget = serializeTabUpdates(async (tabId, pendingRecovery) => {
     const state = await getTabState(tabId);
     if (isTabClosed(tabId) || isReloadCancelled(tabId) || !state.isActive || state.isPaused || !state.isAutoRefresh) return;
     const pending = !pendingRecovery || await pendingRecovery();
-    const { url } = await chrome.tabs.get(tabId);
+    const tab = await chrome.tabs.get(tabId);
+    const { url } = tab;
+    const scheduleUrl = restoredPageUrl(tab);
     const canRecover = !pendingRecovery || (pending && chrome.webNavigation && resolveRecoverMode(state.recoverMode));
-    if (state.isScheduled && url && !urlMatchesAnyEnabledSchedule(url)) {
+    if (state.isScheduled && scheduleUrl && !urlMatchesAnyEnabledSchedule(scheduleUrl)) {
         await deactivateScheduledTab(tabId, state);
         return;
     }
