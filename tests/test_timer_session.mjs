@@ -204,7 +204,11 @@ try {
     open(115, 'rule-override');
     open(16, 'unchanged');
     open(117, 'removed-rule');
+    const blank = { ...loadingRule, url: 'about:blank', pendingUrl: undefined };
     const firstRead = getTabState(102);
+    const oldCompletion = chrome.tabs.onUpdated.fire(103, { status: 'complete' }, blank);
+    const currentCompletion = chrome.tabs.onUpdated.fire(103, { status: 'complete' }, loadingRule);
+    await Promise.all([oldCompletion, currentCompletion]);
     await reapplyTimersOnStartup();
 
     await check('the first popup read waits for remapping', async () => {

@@ -7,6 +7,7 @@ import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js'
 
 const SESSION_KEY = 'timerSessionReady';
 let preparation;
+let sessionReady = false;
 let upgrading = false;
 let browserStarted = false;
 
@@ -145,7 +146,7 @@ async function planRemap(keys, states) {
         const key = `tab_${id}`;
         if (states[key] && !states[key].isActive && !updates[key]) expired.delete(id);
     }
-    return { updates, expired, missing: matches.size < records.length };
+    return { updates, expired, hasTransfers: records.length > 0 };
 }
 
 /**
@@ -178,7 +179,9 @@ async function remapTimers() {
     if (!keys.length) return;
     if (!await ensureGlobalSettingsLoaded('timerSession')) throw new Error('Cannot restore timers without settings');
     let plan = await planRemap(keys, states);
-    if (plan.missing) {
+    // A second tab with the same address may arrive even if the first
+    // snapshot found a candidate for every timer.
+    if (plan.hasTransfers) {
         await waitForStartupBatch();
         plan = await planRemap(keys, states);
     }
@@ -201,15 +204,17 @@ async function remapTimers() {
     if (remove.length) await chrome.storage.local.remove(remove);
 }
 
-/** Bootstrap and early tab events must see the same mapping before caching state. */
+/** Return the pending startup barrier, or nothing once this worker is ready. */
 export function ensureTimerSession() {
-    if (!chrome.storage.session) return;
+    if (sessionReady || !chrome.storage.session) return;
     if (!preparation) {
         preparation = (async () => {
             const session = await chrome.storage.session.get(SESSION_KEY);
-            if (session[SESSION_KEY]) return;
-            await remapTimers();
-            await chrome.storage.session.set({ [SESSION_KEY]: true });
+            if (!session[SESSION_KEY]) {
+                await remapTimers();
+                await chrome.storage.session.set({ [SESSION_KEY]: true });
+            }
+            sessionReady = true;
         })().catch(error => {
             preparation = null;
             throw error;

@@ -141,10 +141,8 @@ await check('a reused id among duplicate addresses does not override tab positio
     assert.ok(!local.tab_2);
 });
 
-await check('a late startup batch participates before cleanup, subsequent visits do not', async () => {
-    await save(1, 0, url, true);
-    await save(2, 1, url + '-absent');
-    tabs.set(3, tab(3, 0, url + '-different'));
+/** Add a tab after Chrome has taken its first snapshot, before startup finishes. */
+async function restoreWithLateTab(late) {
     const { query } = chrome.tabs;
     const initial = Promise.withResolvers();
     chrome.tabs.query = async params => {
@@ -157,17 +155,32 @@ await check('a late startup batch participates before cleanup, subsequent visits
         const ready = prepare();
         await initial.promise;
         await new Promise(resolve => setImmediate(resolve));
-        tabs.set(4, tab(4, 1));
-        await chrome.tabs.onCreated.fire(tabs.get(4));
+        tabs.set(late.id, late);
+        await chrome.tabs.onCreated.fire(late);
         await ready;
-        assert.ok(local.tab_4?.isPaused);
-        tabs.set(5, tab(5, 2, url + '-absent'));
-        await chrome.tabs.onCreated.fire(tabs.get(5));
-        await prepare();
-        assert.ok(!local.tab_5 && !local.tab_2);
+        return prepare;
     } finally {
         chrome.tabs.query = query;
     }
+}
+
+await check('a late startup batch participates before cleanup, subsequent visits do not', async () => {
+    await save(1, 0, url, true);
+    await save(2, 1, url + '-absent');
+    tabs.set(3, tab(3, 0, url + '-different'));
+    const prepare = await restoreWithLateTab(tab(4, 1));
+    assert.ok(local.tab_4?.isPaused);
+    tabs.set(5, tab(5, 2, url + '-absent'));
+    await chrome.tabs.onCreated.fire(tabs.get(5));
+    await prepare();
+    assert.ok(!local.tab_5 && !local.tab_2);
+});
+
+await check('a late duplicate can disambiguate a seemingly complete first match', async () => {
+    await save(1, 1, url, true);
+    tabs.set(2, tab(2, 0));
+    await restoreWithLateTab(tab(3, 1));
+    assert.ok(local.tab_3?.isPaused && !local.tab_2);
 });
 
 await check('disabling auto-restore leaves scheduled pauses but drops manual timers', async () => {
