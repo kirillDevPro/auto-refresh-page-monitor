@@ -5,6 +5,17 @@ import { saveAndApplyGlobalSettings } from './settings.global.js';
 import { showToast } from './modal.js';
 import { t } from './chromeI18n.js';
 
+/** Require one nonempty, compilable URL expression in the editor and profiles. */
+export function validFilter(pattern) {
+    if (typeof pattern !== 'string' || !pattern.trim() || /[\r\n]/.test(pattern)) return false;
+    try {
+        new RegExp(pattern);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Wire the click handler on the "Save URL patterns" button.
  * Save only modified lists, leaving another page's changes to the other list intact.
@@ -23,7 +34,14 @@ export function setupUrlRulesHandlers(saveUrlPatternsButton, whitelistUrlsTextar
             for (const [key, input] of Object.entries(fields)) {
                 if (input.value !== input.defaultValue || key in pending) {
                     submitted[key] = input.value;
-                    patch[key] = input.value.split('\n').map(s => s.trim()).filter(Boolean);
+                    const lines = input.value.split('\n').map(s => s.trim());
+                    const invalid = lines.findIndex(line => line && !validFilter(line));
+                    if (invalid >= 0) {
+                        input.focus();
+                        showToast(t('invalid_url_pattern').replace('{line}', invalid + 1), 'error');
+                        return;
+                    }
+                    patch[key] = lines.filter(Boolean);
                 }
             }
             pending = submitted;

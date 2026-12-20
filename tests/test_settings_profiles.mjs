@@ -4,6 +4,8 @@ import { Element, reset, local, sync, writes, messages, notices } from './fixtur
 import { getGlobalSettings, loadGlobalSettings } from '../settings/settings.global.js';
 import { setupProfileHandlers } from '../settings/settings.profiles.js';
 import { MAX_SCHEDULES } from '../settings/settings.scheduledRefreshes.js';
+import { getCurrentLanguage } from '../settings/chromeI18n.js';
+import { setupUrlRulesHandlers } from '../settings/settings.urlRules.js';
 
 const fileInput = new Element();
 const rule = { id: '1', url: 'old.test/path*', interval: 60, enabled: true, recoverMode: 'on' };
@@ -113,6 +115,30 @@ await check('a malformed language from an earlier import does not lock the page'
     assert.equal(document.documentElement.lang, 'en');
     assert.equal(getGlobalSettings('language'), null);
 });
+await check('a malformed URL expression cannot poison the next exported profile', async () => {
+    const button = new Element();
+    const allow = new Element();
+    const deny = new Element();
+    allow.focus = () => { document.activeElement = allow; };
+    allow.value = 'valid.test\n[';
+    deny.value = 'also.test';
+    setupUrlRulesHandlers(button, allow, deny);
+    await button.click();
+    assert.equal(writes.length, 0);
+    assert.ok(notices.some(s => s.includes('invalid_url_pattern')));
+    assert.equal(document.activeElement, allow);
+    assert.equal(allow.value, 'valid.test\n[');
+});
+for (const [ui, code] of [['pt-PT', 'pt_PT'], ['zh-CN', 'zh_CN'], ['de-DE', 'de'], ['xx-YY', 'en']]) {
+    await check('browser locale ' + ui, () => {
+        chrome.i18n.getUILanguage = () => ui;
+        try {
+            assert.equal(getCurrentLanguage(), code);
+        } finally {
+            chrome.i18n.getUILanguage = () => 'en-US';
+        }
+    });
+}
 await check('an unreadable file reports an import error', async () => {
     await upload({}, true);
     assert.ok(notices.some(s => s.includes('profile_import_error')));

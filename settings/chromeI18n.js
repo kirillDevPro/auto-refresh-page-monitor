@@ -49,12 +49,13 @@ export function getCurrentLanguage() {
     }
     
     try {
-        const uiLanguage = chrome.i18n.getUILanguage();
-        // Convert Chrome's format (en-US) to our format (en)
-        return uiLanguage.split('-')[0];
+        const locale = chrome.i18n.getUILanguage().replace('-', '_');
+        if (isSupportedLanguage(locale)) return locale;
+        const base = locale.split('_')[0];
+        return isSupportedLanguage(base) ? base : 'en';
     } catch (error) {
         console.warn('Failed to get UI language', error);
-        return 'ru'; // Fallback
+        return 'en';
     }
 }
 
@@ -75,9 +76,13 @@ export async function setLanguage(lang) {
     updatePageTexts();
 }
 
+let supportedLanguages;
+
 /** Only bundled translations may override the browser language. */
 export function isSupportedLanguage(code) {
-    return typeof code === 'string' && getAvailableLanguages().some(lang => lang.code === code);
+    if (typeof code !== 'string') return false;
+    supportedLanguages ??= new Set(getAvailableLanguages().map(lang => lang.code));
+    return supportedLanguages.has(code);
 }
 
 // Returns the list of available languages

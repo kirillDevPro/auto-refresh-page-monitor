@@ -1002,5 +1002,9 @@
   "popup_advanced": {
     "message": "Разширени",
     "description": "Label of the collapsible \"Advanced\" section in the popup that holds the interval range and the per-tab options."
+  },
+  "invalid_url_pattern": {
+    "message": "Невалиден регулярен израз на ред {line}.",
+    "description": "URL filter validation error with the line number in the selected list"
   }
 }

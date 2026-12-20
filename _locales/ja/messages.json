@@ -1002,5 +1002,9 @@
   "popup_advanced": {
     "message": "詳細設定",
     "description": "Label of the collapsible \"Advanced\" section in the popup that holds the interval range and the per-tab options."
+  },
+  "invalid_url_pattern": {
+    "message": "{line} 行目の正規表現が無効です。",
+    "description": "URL filter validation error with the line number in the selected list"
   }
 }

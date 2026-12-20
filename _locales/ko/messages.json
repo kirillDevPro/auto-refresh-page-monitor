@@ -1002,5 +1002,9 @@
   "popup_advanced": {
     "message": "고급 설정",
     "description": "Label of the collapsible \"Advanced\" section in the popup that holds the interval range and the per-tab options."
+  },
+  "invalid_url_pattern": {
+    "message": "{line}번째 줄의 정규 표현식이 올바르지 않습니다.",
+    "description": "URL filter validation error with the line number in the selected list"
   }
 }

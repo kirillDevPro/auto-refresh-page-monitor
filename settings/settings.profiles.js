@@ -8,6 +8,7 @@ import { MAX_SCHEDULES } from './settings.scheduledRefreshes.js';
 import { REFRESH_MODES } from './refreshModes.js';
 import { JITTER_MODES } from './jitterModes.js';
 import { RECOVER_MODES } from './recoverModes.js';
+import { validFilter } from './settings.urlRules.js';
 
 /** Percentages may be fractional for a saved interval range. */
 function isPercent(value) {
@@ -29,17 +30,6 @@ function validRules(rules) {
         }
     }
     return true;
-}
-
-/** Accept only one nonempty, compilable expression per URL-filter entry. */
-function validFilter(pattern) {
-    if (typeof pattern !== 'string' || !pattern.trim() || /[\r\n]/.test(pattern)) return false;
-    try {
-        new RegExp(pattern);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 /** Ignore unknown top-level fields, but reject an invalid known field atomically. */
