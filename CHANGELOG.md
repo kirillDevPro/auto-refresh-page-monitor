@@ -3,6 +3,10 @@
 All notable changes to Auto Refresh | Page Monitor are documented here. This project follows
 [semantic versioning](https://semver.org/).
 
+## 2.9.2
+- On narrow windows the Detailed Statistics table scrolls sideways instead of cutting off its last
+  column, so Success Rate stays reachable and the column headers stay readable.
+
 ## 2.9.1
 - On narrow windows the Activity Log buttons wrap onto new lines instead of running off the edge, so
   Refresh and Clear Log stay reachable in every language.
