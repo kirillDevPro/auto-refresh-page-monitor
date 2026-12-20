@@ -7,7 +7,9 @@ class Element {
     style = {};
     classList = { add() {}, remove() {} };
     validity = { badInput: false };
-    appendChild() {}
+    children = [];
+    appendChild(child) { this.children.push(child); }
+    contains(node) { return this === node || this.children.some(child => child.contains(node)); }
     remove() {}
     addEventListener(type, cb) { this[type] = cb; }
     setAttribute(name, value) { this[name] = value; }
@@ -45,9 +47,21 @@ const error = nodes.find(n => n.role === 'alert');
 assert.equal(error.textContent, 'schedule_time_hint');
 assert.equal(error.scrolled, true);
 assert.equal(document.activeElement, error);
-const tab = shiftKey => document.keydown({ key: 'Tab', shiftKey, preventDefault() {} });
+assert.equal(error.tabIndex, -1);
+function tab(shiftKey) {
+    let blocked = false;
+    document.keydown({ key: 'Tab', shiftKey, preventDefault() { blocked = true; } });
+    assert.ok(blocked);
+}
 tab(true);
 assert.equal(document.activeElement, submit);
+document.body.focus();
+tab(true);
+assert.equal(document.activeElement, submit);
+document.body.focus();
+tab(false);
+assert.equal(document.activeElement.id, 'schedule-url');
+submit.focus();
 tab(false);
 assert.equal(document.activeElement.id, 'schedule-url');
 tab(true);

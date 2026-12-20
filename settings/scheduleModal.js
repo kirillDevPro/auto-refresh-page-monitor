@@ -310,7 +310,10 @@ export function openScheduleModal({ initial = {}, isEdit = false, validate } = {
             if (e.key === 'Escape') cleanup(null);
             if (e.key !== 'Tab') return;
             const active = document.activeElement;
-            if (e.shiftKey && (active === urlInput || active === errorEl)) {
+            if (!modal.contains(active)) {
+                e.preventDefault();
+                (e.shiftKey ? saveBtn : urlInput).focus();
+            } else if (e.shiftKey && (active === urlInput || active === errorEl)) {
                 e.preventDefault();
                 saveBtn.focus();
             } else if (!e.shiftKey && active === saveBtn) {
