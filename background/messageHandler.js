@@ -224,7 +224,7 @@ async function pauseTimer(tabId) {
     }
     tabSettings.isPaused = true;
     tabSettings.isAutoRefresh = false;
-    const remainingTimeForPopup = await getRemainingTimeForAlarm(tabAlarmName(tabId));
+    const remainingTimeForPopup = await getRemainingTimeForAlarm(tabAlarmName(tabId), tabId);
     tabSettings.remainingTimeOnPause = remainingTimeForPopup;
     // clearTabAlarms, not a bare alarms.clear, is the single teardown: removes the canonical + fallback
     // alarm AND the tab_{id}_lastArmed stamp, like stop/deactivate/close.
@@ -284,7 +284,8 @@ async function stopTimer(tabId) {
         jitterMode: tabSettings.jitterMode,         // Preserve per-tab jitter mode
         jitterPercent: tabSettings.jitterPercent,   // Preserve the range strength so a shortcut restart keeps the range
         recoverMode: tabSettings.recoverMode,       // Preserve per-tab auto-recovery mode
-        isActive: false, isPaused: false, interval: null, refreshCount: 0, alarmName: null, isScheduled: false
+        isActive: false, isPaused: false, interval: null, refreshCount: 0, alarmName: null, isScheduled: false,
+        stoppedByUser: true
     };
     await updateTabStorageAndState(tabId, tabSettings);
     await updateIcon(tabId, 'idle');
@@ -458,7 +459,7 @@ const handleTabPreference = serializeTabUpdates(async (tabId, request, safeSendR
         case 'getTabState':
             let remainingTimeForPopup = 0;
             if (tabSettings.isActive && !tabSettings.isPaused && tabSettings.alarmName) {
-                remainingTimeForPopup = await getRemainingTimeForAlarm(tabSettings.alarmName);
+                remainingTimeForPopup = await getRemainingTimeForAlarm(tabSettings.alarmName, tabId);
             } else if (tabSettings.isActive && tabSettings.isPaused) {
                 remainingTimeForPopup = tabSettings.remainingTimeOnPause !== undefined ? tabSettings.remainingTimeOnPause : tabSettings.interval;
             }

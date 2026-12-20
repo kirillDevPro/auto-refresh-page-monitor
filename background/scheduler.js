@@ -52,6 +52,9 @@ export function initializeScheduler(dependencies) {
 export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, { startup, tab, urlChanged } = {}) => {
     if (isTabClosed(tabId)) return;
     const currentTabSettings = await getTabState(tabId);
+    // A worker wakeup is not a new navigation. A stop that already ran in
+    // this queue wins until the page navigates or the rules are reapplied.
+    if (startup && currentTabSettings.stoppedByUser) return;
     // Earlier tabs can take time to restore. A navigation or move received
     // since the initial query must win over that old startup snapshot.
     if (startup && (currentTabSettings.isActive || getGlobalAppSettings().scheduledRefreshes?.length)) {

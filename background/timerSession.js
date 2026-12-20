@@ -155,7 +155,11 @@ async function planRemap(keys, states) {
     // id must remain available for an exact match from a different source.
     for (const { id } of candidates) {
         const key = `tab_${id}`;
-        if (states[key] && !states[key].isActive && !updates[key]) expired.delete(id);
+        const idle = states[key];
+        if (!idle || idle.isActive || updates[key]) continue;
+        // A stop belongs to the current tab, not a future occupant of its id.
+        if (idle.stoppedByUser && !inPlaceUpgrade) continue;
+        expired.delete(id);
     }
     return { updates, expired, hasTransfers: records.length > 0 };
 }

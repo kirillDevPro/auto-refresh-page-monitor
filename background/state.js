@@ -81,6 +81,7 @@ export async function updateTabStorageAndState(tabId, settings) {
     const key = `tab_${tabId}`;
     if (settings && !settings.isAutoRefresh) delete settings.awaitingLoadStart;
     if (settings && !settings.isActive) delete settings.restore;
+    if (settings?.isActive) delete settings.stoppedByUser;
 
     let remainingTime = 0;
     if (settings && settings.isActive && !settings.isPaused && settings.interval) {
@@ -138,13 +139,21 @@ export async function getTabState(tabId) {
 }
 
 /**
- * Look up an alarm by name and return its remaining seconds; returns 0 on any error or if absent.
+ * Report a live alarm's remaining seconds. An early control can arrive after
+ * transfer wrote the countdown but before the first alarm was armed. A stamp
+ * distinguishes a consumed one-shot from that initial unarmed state.
  * @param {string} alarmName - The alarm name to query.
+ * @param {number} [tabId] - Allow the initial countdown for a popup read or pause.
  * @returns {Promise<number>} Whole seconds until the alarm fires, or 0.
  */
-export async function getRemainingTimeForAlarm(alarmName) {
+export async function getRemainingTimeForAlarm(alarmName, tabId) {
     try {
-        return alarmRemainingSeconds(await chrome.alarms.get(alarmName));
+        const alarm = await chrome.alarms.get(alarmName);
+        if (alarm || tabId === undefined) return alarmRemainingSeconds(alarm);
+        const armed = `tab_${tabId}_lastArmed`;
+        const remaining = `tab_${tabId}_remainingTime`;
+        const stored = await chrome.storage.local.get([armed, remaining]);
+        if (!stored[armed] && Number.isFinite(stored[remaining])) return Math.max(0, stored[remaining]);
     } catch (e) {
     }
     return 0;
