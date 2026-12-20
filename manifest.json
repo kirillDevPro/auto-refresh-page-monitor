@@ -33,13 +33,13 @@
   "commands": {
     "toggle-refresh": {
       "suggested_key": {
-        "default": "Alt+Shift+R"
+        "default": "Alt+Shift+J"
       },
       "description": "__MSG_command_toggle_refresh__"
     },
     "toggle-pause": {
       "suggested_key": {
-        "default": "Alt+Shift+P"
+        "default": "Alt+Shift+K"
       },
       "description": "__MSG_command_toggle_pause__"
     },

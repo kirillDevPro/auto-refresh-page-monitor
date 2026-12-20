@@ -79,6 +79,15 @@ const dispatch = (cmd, tab) => capturedCommandListener(cmd, tab);
     const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf8'));
     const manifestCmds = Object.keys(manifest.commands || {}).sort();
     eq([...commands.HANDLED_COMMANDS].sort().join(','), manifestCmds.join(','), 'HANDLED_COMMANDS == manifest.commands exactly (all 4)');
+    const shortcuts = Object.values(manifest.commands).map(command => command.suggested_key.default);
+    eq(new Set(shortcuts).size, 4, 'four distinct shortcut suggestions');
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+    for (const binding of shortcuts) {
+        eq(readme.includes('| `' + binding + '` |'), true, 'README lists ' + binding);
+    }
+    // Chromium left Alt+Shift+P unbound on 140 and 161, and Alt+Shift+R on 161.
+    eq(manifest.commands['toggle-refresh'].suggested_key.default, 'Alt+Shift+J', 'verified refresh binding');
+    eq(manifest.commands['toggle-pause'].suggested_key.default, 'Alt+Shift+K', 'verified pause binding');
 }
 
 // toggle-refresh: start at the ladder default, then stop

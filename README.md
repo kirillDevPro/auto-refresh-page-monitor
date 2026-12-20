@@ -95,16 +95,17 @@ accident.
 
 ## Keyboard shortcuts
 
-Defaults, customizable at `chrome://extensions/shortcuts` (Chrome allows at most four suggested bindings):
+The extension suggests four shortcuts when installed.
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Shift+R` | Start / stop auto-refresh on the current tab |
-| `Alt+Shift+P` | Pause / resume auto-refresh on the current tab |
+| `Alt+Shift+J` | Start / stop auto-refresh on the current tab |
+| `Alt+Shift+K` | Pause / resume auto-refresh on the current tab |
 | `Alt+Shift+U` | Start / stop auto-refresh on every tab in the window |
 | `Alt+Shift+E` | Start / stop auto-refresh on every tab in the current tab's group |
 
-The Settings page (General tab) also lists these with their current bindings.
+Settings → General shows the shortcuts Chrome actually assigned. Existing bindings may differ after an
+update. If a shortcut is already taken or unassigned, choose a free combination at `chrome://extensions/shortcuts`.
 
 ## Install
 
