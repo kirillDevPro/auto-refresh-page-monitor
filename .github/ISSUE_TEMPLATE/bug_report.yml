@@ -17,7 +17,7 @@ body:
     attributes:
       label: Extension version
       description: Shown on `chrome://extensions`.
-      placeholder: "2.8.1"
+      placeholder: "2.9.0"
     validations:
       required: true
   - type: input
