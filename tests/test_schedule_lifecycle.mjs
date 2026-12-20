@@ -9,6 +9,7 @@ import { applyScheduledRefreshIfNeeded, reapplyScheduledRefreshesToAllTabs, reap
 import { pauseRefreshForTab, resumeRefreshForTab, startRefreshForTab } from '../background/messageHandler.js';
 import { clearBadgeTimer } from '../background/iconController.js';
 import { tryAcquireTab, releaseTab } from '../background/inFlightTabs.js';
+import { initializeTabLifecycleHandlers } from '../background/tabLifecycle.js';
 
 const rule = { url: 'sched.example/app*', enabled: true, interval: 180, jitterMode: 'off' };
 const url = 'https://sched.example/app/home';
@@ -16,6 +17,7 @@ const alarm = tabAlarmName(1);
 local.globalLists.scheduledRefreshes = [rule];
 initializeStateManagement({ updateIconBadge: async () => {} });
 initializeAlarmHandler({});
+initializeTabLifecycleHandlers({ applyScheduledRefreshIfNeeded });
 setupGlobalSettingsListener();
 await loadGlobalSettings();
 let failed = 0;
@@ -182,6 +184,50 @@ await check('a late startup scan preserves the current automatic reload until co
     await reapplyTimersOnStartup();
     assert.equal(local.tab_17.isAutoRefresh, true);
 });
+
+for (const scheduled of [false, true]) {
+    for (const loading of [false, true]) {
+        await check(`cold marker follows live navigation, scheduled=${scheduled}, loading=${loading}`, async () => {
+            const id = 20 + 2 * Number(scheduled) + Number(loading);
+            const name = tabAlarmName(id);
+            const tab = { id, url, status: loading ? 'loading' : 'complete' };
+            const deadline = Date.now() + 5000;
+            tabs.set(id, tab);
+            local.globalLists.scheduledRefreshes = [{ ...rule, interval: 45 }];
+            local['tab_' + id] = {
+                isActive: true, isScheduled: scheduled, isPaused: false, isAutoRefresh: true,
+                interval: 45, alarmName: name, jitterMode: 'off', jitterPercent: 0,
+                refreshMode: 'default', recoverMode: 'default'
+            };
+            alarms.set(name, { name, scheduledTime: deadline });
+            await reapplyTimersOnStartup();
+            assert.equal(alarms.get(name).scheduledTime, deadline);
+            assert.equal((await getTabState(id)).isAutoRefresh, loading);
+            tab.status = 'complete';
+            await chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tab);
+            if (loading) assert.equal(alarms.get(name).scheduledTime, deadline);
+            else assert.ok(alarms.get(name).scheduledTime > Date.now() + 44000);
+            assert.equal((await getTabState(id)).isAutoRefresh, false);
+            assert.equal(local['tab_' + id].isAutoRefresh, false);
+        });
+    }
+
+    await check('a second load after a missed completion resets the timer, scheduled=' + scheduled, async () => {
+        const id = scheduled ? 25 : 24;
+        const tab = { id, url };
+        const name = tabAlarmName(id);
+        tabs.set(id, tab);
+        if (scheduled) await applyScheduledRefreshIfNeeded(id, url);
+        else await startRefreshForTab(id, { interval: 45, jitterMode: 'off' });
+        await fire(id);
+        await chrome.tabs.onUpdated.fire(id, { status: 'loading' }, tab);
+        assert.equal((await getTabState(id)).isAutoRefresh, true);
+        alarms.get(name).scheduledTime = Date.now() + 5000;
+        await chrome.tabs.onUpdated.fire(id, { status: 'loading', url }, tab);
+        await chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tab);
+        assert.ok(alarms.get(name).scheduledTime > Date.now() + 44000);
+    });
+}
 
 await check('unchanged rules restore missing badges without rewriting tab state', async () => {
     local.globalLists.scheduledRefreshes = Array.from({ length: 200 }, (_, i) =>

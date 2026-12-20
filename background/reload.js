@@ -8,6 +8,26 @@ import { isReloadCancelled } from './inFlightTabs.js';
 import { isAllowedByUrlRules, resolveRecoverMode } from './settings.js';
 import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
 
+// Chrome can deliver 'loading' after tabs.reload resolves. Only the next
+// navigation belongs to that call, even if its 'complete' never arrives.
+const expectedStarts = new Set();
+
+/** Consume a pending automatic navigation on its first event or tab removal. */
+export function takeExpectedReloadStart(tabId) {
+    return expectedStarts.delete(tabId);
+}
+
+/** Only an actual reload may claim the next navigation event. */
+export async function reloadTab(tabId, options) {
+    expectedStarts.add(tabId);
+    try {
+        await chrome.tabs.reload(tabId, options);
+    } catch (error) {
+        expectedStarts.delete(tabId);
+        throw error;
+    }
+}
+
 /** Mark an extension-initiated load so completion preserves the countdown. */
 const markReload = serializeTabUpdates(async tabId => {
     const state = await getTabState(tabId);

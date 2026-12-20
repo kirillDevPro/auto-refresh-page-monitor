@@ -5,11 +5,12 @@
 // extension auto-refreshes from user manual reloads to decide whether to reset the
 // timer, and keeps the toolbar icon/badge in sync with each tab's state.
 import { ensureGlobalSettingsLoaded } from './settings.js';
-import { getTabState, clearTabState, getRemainingTimeForAlarm, updateTabStorageAndState, serializeTabUpdates } from './state.js';
+import { getTabState, clearTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed, isTabClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName } from './constants.js';
+import { clearReloadMarker, takeExpectedReloadStart } from './reload.js';
 
 // Injected from scheduler.js via initializeTabLifecycleHandlers — avoids a circular import.
 let applyScheduledRefreshIfNeededFunc;
@@ -34,6 +35,7 @@ export function initializeTabLifecycleHandlers(dependencies) {
 async function handleTabRemoved(tabId) {
     // Mark tab as closed IMMEDIATELY to prevent race conditions with intervals
     markTabAsClosed(tabId);
+    takeExpectedReloadStart(tabId);
 
     try {
         await cleanupRefresher(tabId);
@@ -53,21 +55,14 @@ const handleTabComplete = serializeTabUpdates(async tabId => {
 
     if (currentSettings && currentSettings.isActive && !currentSettings.isPaused) {
         const alarmName = currentSettings.alarmName || tabAlarmName(tabId);
-        if (currentSettings.isAutoRefresh) {
-            // This was an auto-refresh from the extension - just clear the flag
-            currentSettings.isAutoRefresh = false;
-            await updateTabStorageAndState(tabId, currentSettings);
-            // The state write also updated the badge from the live alarm.
-            await updateIcon(tabId, 'active', currentSettings.interval);
-            return;
+        if (!currentSettings.isAutoRefresh) {
+            // A manual refresh resets the countdown to the actual jittered alarm time.
+            await scheduleTabRefresh(alarmName, currentSettings.interval, currentSettings.jitterMode, { jitterPercent: currentSettings.jitterPercent });
         }
-        // A manual refresh resets the countdown to the actual jittered alarm time.
-        await scheduleTabRefresh(alarmName, currentSettings.interval, currentSettings.jitterMode, { jitterPercent: currentSettings.jitterPercent });
-        const remaining = await getRemainingTimeForAlarm(alarmName);
+        // Publish the live countdown and retire any marker left in storage by a previous worker.
+        currentSettings.isAutoRefresh = false;
+        await updateTabStorageAndState(tabId, currentSettings);
         await updateIcon(tabId, 'active', currentSettings.interval);
-        updateIconBadge(tabId, currentSettings, remaining).catch(err =>
-            console.warn(`Badge update failed for tab ${tabId}:`, err.message)
-        );
     } else if (currentSettings && currentSettings.isActive && currentSettings.isPaused) {
         // Use saved remainingTimeOnPause — alarm is cleared when paused, so getRemainingTimeForAlarm returns 0
         const remaining = currentSettings.remainingTimeOnPause !== undefined
@@ -90,19 +85,20 @@ const handleTabComplete = serializeTabUpdates(async tabId => {
  * icon/badge across navigation events: full loads ('complete') re-apply rules and
  * reset the manual-refresh timer (auto-refreshes only clear the isAutoRefresh flag);
  * SPA History-API navigation (changeInfo.url, no 'complete') re-evaluates scheduled
- * rules against the new URL; 'loading' only refreshes the icon. "Tab not found"
+ * rules against the new URL; 'loading' retires missed reloads. "Tab not found"
  * errors are swallowed since cleanup is owned by onRemoved.
  * @param {number} tabId The updated tab's id.
  * @param {chrome.tabs.TabChangeInfo} changeInfo The change descriptor (status/url/...).
  * @param {chrome.tabs.Tab} tab The current tab object; bails out if it has no url.
  */
 async function handleTabUpdated(tabId, changeInfo, tab) {
-    // Check if the tab object is valid, especially its URL
-    if (!tab || !tab.url) {
-        return;
-    }
-
     try {
+        if (changeInfo.status === 'loading' && !takeExpectedReloadStart(tabId)) {
+            await clearReloadMarker(tabId);
+        }
+        if (changeInfo.status === 'complete') takeExpectedReloadStart(tabId);
+        if (!tab?.url) return;
+
         if (changeInfo.status === 'complete') {
             // globalAppSettings is kept fresh in-memory via the onChanged listener, so there is
             // no need to re-read it from storage on every 'complete'. But after a COLD SW start

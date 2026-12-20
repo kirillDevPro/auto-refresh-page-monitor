@@ -100,13 +100,16 @@ export async function getTabState(tabId) {
     if (!activeTabRefreshers[tabId]) {
         const key = `tab_${tabId}`;
         if (!pendingReads.has(tabId)) {
-            const read = chrome.storage.local.get(key).then(result => {
+            const read = chrome.storage.local.get(key).then(async result => {
+                const state = result[key] || {};
+                // A worker can wake during an automatic navigation, or long after
+                // its completion was missed. Only the former still owns a load.
+                if (state.isAutoRefresh) {
+                    const tab = await chrome.tabs.get(tabId).catch(() => null);
+                    state.isAutoRefresh = tab?.status === 'loading';
+                }
                 // A write or cleanup may have completed while storage was reading.
                 if (pendingReads.get(tabId) !== read || activeTabRefreshers[tabId]) return;
-                const state = result[key] || {};
-                // Discard a manual timer's stale marker only on a cold read.
-                // A new reload can remain pending after tabs.reload resolves.
-                if (!state.isScheduled && state.isAutoRefresh) state.isAutoRefresh = false;
                 activeTabRefreshers[tabId] = state;
             }).finally(() => {
                 if (pendingReads.get(tabId) === read) pendingReads.delete(tabId);

@@ -11,7 +11,7 @@ import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './st
 import { updateIcon, markTabAsClosed, isTabClosed, ensureBadgeTimer } from './iconController.js';
 import { scheduleTabRefresh } from './alarmUtils.js';
 import { tryAcquireTab, releaseTab, isReloadCancelled, isTabInFlight } from './inFlightTabs.js';
-import { prepareReload } from './reload.js';
+import { prepareReload, reloadTab } from './reload.js';
 import { isUserActive, isTabFocused } from './activityGuard.js';
 import { ALARM_NAMES, TAB_ALARM_PREFIX, RECOVER_ALARM_PREFIX, tabAlarmName, clampInterval } from './constants.js';
 import { handleKeepaliveAlarm } from './lifecycle.js';
@@ -179,7 +179,7 @@ async function refreshIfAllowed(tabId, { settings, url }) {
     const { interval, refreshMode, soundEnabled } = target.settings;
     recentlyRefreshedTabs.set(tabId, Date.now());
     try {
-        await chrome.tabs.reload(tabId, { bypassCache: resolveBypassCache(refreshMode) });
+        await reloadTab(tabId, { bypassCache: resolveBypassCache(refreshMode) });
     } catch (error) {
         recentlyRefreshedTabs.delete(tabId);
         if (logActivityFunc) logActivityFunc(tabId, `Failed to refresh: ${target.url} (Error: ${error.message})`);
