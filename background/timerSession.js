@@ -139,6 +139,9 @@ async function planRemap(keys, states) {
             expired.delete(sourceId);
             continue;
         }
+        // A failed tab cleanup can leave an alarm without a storage record.
+        // Never let a transferred timer inherit that alarm's period or retry.
+        expired.add(target.id);
         const key = `tab_${target.id}`;
         const restored = {
             ...states[`tab_${sourceId}`], alarmName: tabAlarmName(target.id), restore: target.restore, isAutoRefresh: false

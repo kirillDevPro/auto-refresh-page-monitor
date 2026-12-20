@@ -193,6 +193,9 @@ try {
     });
     restart();
     open(101, 'manual?secret=private#section');
+    // A previous cleanup may have lost the API call but removed every key.
+    alarms.set(tabAlarmName(101), { name: tabAlarmName(101), scheduledTime: Date.now() + 60000, periodInMinutes: 1 });
+    alarms.set(recoverAlarmName(101), { name: recoverAlarmName(101), scheduledTime: Date.now() + 60000 });
     open(102, 'paused');
     const loadingRule = open(103, 'rule-pause');
     loadingRule.pendingUrl = loadingRule.url;
@@ -221,7 +224,33 @@ try {
     const deliveries = Promise.all([fire(23), fire(24), fire(25)]);
     const oldCompletion = chrome.tabs.onUpdated.fire(103, { status: 'complete' }, blank);
     const currentCompletion = chrome.tabs.onUpdated.fire(103, { status: 'complete' }, loadingRule);
-    await Promise.all([oldCompletion, currentCompletion, deliveries, reapplyTimersOnStartup()]);
+    // Hold the first tab's startup reconciliation so a queued delivery can
+    // arrive after id migration, before any replacement alarm can mask it.
+    const entered = Promise.withResolvers();
+    const proceed = Promise.withResolvers();
+    const getTab = chrome.tabs.get;
+    chrome.tabs.get = async id => {
+        if (id === 101) {
+            entered.resolve();
+            await proceed.promise;
+        }
+        return getTab(id);
+    };
+    const restoring = reapplyTimersOnStartup();
+    try {
+        await Promise.all([oldCompletion, currentCompletion, deliveries, entered.promise]);
+        await check('a delayed signal after transfer is ignored even before rearming', async () => {
+            assert.equal((await getTabState(23)).interval, 3600);
+            assert.ok(!alarms.has(tabAlarmName(23)));
+            await chrome.alarms.onAlarm.fire(oldAlarm);
+            assert.deepEqual(reloads.map(r => r.id), [25]);
+            assert.equal((await getTabState(23)).refreshCount, 0);
+        });
+    } finally {
+        chrome.tabs.get = getTab;
+        proceed.resolve();
+        await restoring;
+    }
 
     await check('old deliveries for exchanged ids must not reload the new occupants', async () => {
         assert.equal((await getTabState(23)).interval, 3600);
@@ -251,6 +280,7 @@ try {
         assert.equal(state.recoverMode, 'off');
         assert.equal(state.soundEnabled, true);
         assert.equal(alarms.get(state.alarmName).periodInMinutes, 1.25);
+        assert.ok(!alarms.has(recoverAlarmName(101)));
     });
     await check('manual and scheduled pauses restore without alarms', async () => {
         for (const [id, paused] of [[102, manualPause], [103, rulePause]]) {
