@@ -97,14 +97,16 @@ const inspectFire = serializeTabUpdates(async (tabId, alarm, force) => {
         await chrome.alarms.clear(alarm.name);
         return;
     }
-    if (force) {
-        const live = await chrome.alarms.get(alarm.name);
-        if (!live || live.scheduledTime !== alarm.scheduledTime) return;
+    const live = await chrome.alarms.get(alarm.name);
+    if (force && live?.scheduledTime === alarm.scheduledTime) {
         await chrome.alarms.clear(alarm.name);
     } else {
+        // Chrome may have delivered the very same alarm while the badge
+        // held the lock. Handle the consumed one-shot or advanced period
+        // here, subject to the same replacement checks as a real delivery.
+        if (force && live && live.scheduledTime <= Date.now()) return;
         // Chrome consumes one-shots before dispatch. A future alarm with the
         // same name is a replacement unless it is the next period of this alarm.
-        const live = await chrome.alarms.get(alarm.name);
         if (live && live.scheduledTime > Date.now()) {
             if (alarm.periodInMinutes === undefined || live.periodInMinutes !== alarm.periodInMinutes) return;
             // A pause/resume may round the next deadline in either direction.
@@ -259,7 +261,7 @@ async function handleAlarm(alarm, opts = {}) {
 
     // Only the owner of the reload lock may clear an overdue alarm. If
     // recovery is busy, leave the alarm intact for the next badge tick.
-    if (!tryAcquireTab(tabId)) return;
+    if (!tryAcquireTab(tabId, true)) return;
     try {
         await ensureGlobalSettingsLoaded('refreshAlarm');
         const fire = await inspectFire(tabId, alarm, opts.clearBeforeReschedule);

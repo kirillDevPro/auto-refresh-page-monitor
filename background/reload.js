@@ -4,7 +4,7 @@
  */
 import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { isTabClosed } from './iconController.js';
-import { isReloadCancelled } from './inFlightTabs.js';
+import { isReloadCancelled, noteReloadMarker } from './inFlightTabs.js';
 import { isAllowedByUrlRules, resolveRecoverMode } from './settings.js';
 import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
 
@@ -14,6 +14,7 @@ const markReload = serializeTabUpdates(async tabId => {
     if (isTabClosed(tabId) || isReloadCancelled(tabId) || !state.isActive || state.isPaused) return false;
     state.isAutoRefresh = true;
     await updateTabStorageAndState(tabId, state);
+    noteReloadMarker(tabId);
     return true;
 });
 

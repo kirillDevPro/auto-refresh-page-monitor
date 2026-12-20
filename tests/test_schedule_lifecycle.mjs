@@ -8,6 +8,7 @@ import { getGlobalAppSettings, loadGlobalSettings, updateGlobalAppSettings, setu
 import { applyScheduledRefreshIfNeeded, reapplyScheduledRefreshesToAllTabs, reapplyTimersOnStartup } from '../background/scheduler.js';
 import { pauseRefreshForTab, resumeRefreshForTab, startRefreshForTab } from '../background/messageHandler.js';
 import { clearBadgeTimer } from '../background/iconController.js';
+import { tryAcquireTab, releaseTab } from '../background/inFlightTabs.js';
 
 const rule = { url: 'sched.example/app*', enabled: true, interval: 180, jitterMode: 'off' };
 const url = 'https://sched.example/app/home';
@@ -142,6 +143,35 @@ for (const scheduled of [false, true]) {
         }
     });
 }
+
+await check('a recovery lock does not suppress startup repair of a legacy timer', async () => {
+    tabs.set(15, { id: 15, url });
+    const name = tabAlarmName(15);
+    local.tab_15 = { isActive: true, isScheduled: false, isAutoRefresh: true, interval: 45, alarmName: name };
+    assert.ok(tryAcquireTab(15));
+    try {
+        await reapplyTimersOnStartup();
+        assert.ok(alarms.has(name));
+        assert.equal(local.tab_15.isAutoRefresh, false);
+    } finally {
+        releaseTab(15);
+    }
+});
+
+await check('startup clears a stale reload marker even when a delivered refresh is filtered', async () => {
+    tabs.set(16, { id: 16, url });
+    const name = tabAlarmName(16);
+    local.tab_16 = { isActive: true, isScheduled: false, isAutoRefresh: true, interval: 45, alarmName: name };
+    local.globalLists.blacklist = ['sched.example'];
+    alarms.set(name, { name, scheduledTime: Date.now() });
+    try {
+        await Promise.all([reapplyTimersOnStartup(), fire(16)]);
+        assert.equal(local.tab_16.isAutoRefresh, false);
+        assert.ok(alarms.has(name));
+    } finally {
+        local.globalLists.blacklist = [];
+    }
+});
 
 await check('unchanged rules restore missing badges without rewriting tab state', async () => {
     local.globalLists.scheduledRefreshes = Array.from({ length: 200 }, (_, i) =>

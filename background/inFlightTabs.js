@@ -11,16 +11,17 @@
  * so two interleaved async callers cannot both acquire the same tab.
  */
 
-const inFlight = new Map(); // tabId -> whether this reload has been superseded
+const inFlight = new Map();
 
 /**
  * Try to mark a tab as having a reload in flight.
  * @param {number} tabId
+ * @param {boolean} [refresh] - A normal refresh owns the next regular alarm.
  * @returns {boolean} true if the lock was acquired (caller must release it), false if already held.
  */
-export function tryAcquireTab(tabId) {
+export function tryAcquireTab(tabId, refresh = false) {
     if (inFlight.has(tabId)) return false;
-    inFlight.set(tabId, false);
+    inFlight.set(tabId, { refresh, cancelled: false, marked: false });
     return true;
 }
 
@@ -30,12 +31,31 @@ export function tryAcquireTab(tabId) {
  * @param {number} tabId
  */
 export function cancelPendingReload(tabId) {
-    if (inFlight.has(tabId)) inFlight.set(tabId, true);
+    const owner = inFlight.get(tabId);
+    if (owner) owner.cancelled = true;
 }
 
 /** @returns {boolean} Whether a newer control superseded this reload. */
 export function isReloadCancelled(tabId) {
-    return inFlight.get(tabId) === true;
+    return inFlight.get(tabId)?.cancelled === true;
+}
+
+/** Recovery owns a separate alarm and must not prevent startup repair. */
+export function isRefreshInFlight(tabId) {
+    const owner = inFlight.get(tabId);
+    return !!owner?.refresh && !owner.cancelled;
+}
+
+/** Distinguish this worker's active reload from a marker left by a dead one. */
+export function noteReloadMarker(tabId) {
+    const owner = inFlight.get(tabId);
+    if (owner) owner.marked = true;
+}
+
+/** Whether the current owner set the durable automatic-load marker. */
+export function ownsReloadMarker(tabId) {
+    const owner = inFlight.get(tabId);
+    return !!owner?.marked && !owner.cancelled;
 }
 
 /**

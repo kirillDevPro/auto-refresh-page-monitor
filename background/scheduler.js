@@ -12,7 +12,7 @@ import { getGlobalAppSettings, loadGlobalSettings, isGlobalSettingsLoaded, ensur
 import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { updateIcon, ensureBadgeTimer, isTabClosed } from './iconController.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
-import { isTabInFlight, isReloadCancelled } from './inFlightTabs.js';
+import { isRefreshInFlight, ownsReloadMarker } from './inFlightTabs.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
 
@@ -118,7 +118,7 @@ export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, u
             const alarmTypeStale = existingAlarm && existingPeriodic !== desiredPeriodic;
             // Chrome removes a one-shot before dispatch. Installing a replacement
             // ahead of its queued inspection would discard a genuine delivery.
-            const pendingFire = !existingAlarm && isTabInFlight(tabId) && !isReloadCancelled(tabId);
+            const pendingFire = !existingAlarm && isRefreshInFlight(tabId);
             if ((existingAlarm || pendingFire) && currentTabSettings.interval === safeInterval && !jitterChanged && !alarmTypeStale) {
                 if (changed) await updateTabStorageAndState(tabId, next);
                 else if (existingAlarm) await ensureBadgeTimer(tabId, currentTabSettings, existingAlarm);
@@ -227,15 +227,13 @@ async function restoreManualTimer(tabId, url, settings) {
     const alarmName = tabAlarmName(tabId);
     settings.interval = clampInterval(settings.interval);
     const alarm = !settings.isPaused && await chrome.alarms.get(alarmName);
-    // Let an active delivery own both its marker and the next deadline.
-    if (!settings.isPaused && isTabInFlight(tabId) && !isReloadCancelled(tabId)) return;
-    if (!settings.isPaused && !alarm) {
+    if (!settings.isPaused && !alarm && !isRefreshInFlight(tabId)) {
         await scheduleTabRefresh(alarmName, settings.interval, settings.jitterMode, {
             jitterPercent: settings.jitterPercent
         });
     }
     // A worker killed during reload may have missed the completion event.
-    settings.isAutoRefresh = false;
+    if (!ownsReloadMarker(tabId)) settings.isAutoRefresh = false;
     await updateTabStorageAndState(tabId, settings);
     await updateIcon(tabId, settings.isPaused ? 'paused' : 'active', settings.interval);
     if (logActivityFunc) logActivityFunc(tabId, `Auto-restored timer for ${url} (Interval: ${settings.interval}s)`);

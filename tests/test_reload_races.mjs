@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { local, tabs, alarms, reloads, fire } from './fixtures/worker.mjs';
 import { tabAlarmName, recoverAlarmName } from '../background/constants.js';
 import { initializeStateManagement } from '../background/state.js';
-import { initializeAlarmHandler, checkAndRearmOrphanedAlarms } from '../background/alarmHandler.js';
+import { initializeAlarmHandler, checkAndRearmOrphanedAlarms, forceCheckAlarmForTab } from '../background/alarmHandler.js';
 import { initializeNavigationRecovery, handleRecoveryAlarm, checkStuckLoads } from '../background/navigationRecovery.js';
 import { initializeTabLifecycleHandlers } from '../background/tabLifecycle.js';
 import { loadGlobalSettings, updateGlobalAppSettings } from '../background/settings.js';
@@ -509,6 +509,28 @@ await check(39, 'a rounded resume deadline still supersedes an old periodic deli
     assert.equal(reloads.some(r => r.id === id), false);
     assert.ok(alarms.has(name));
 });
+
+for (const seconds of [45, 120]) {
+    await check(seconds + 50, 'Chrome delivers during a badge rescue, interval=' + seconds, async id => {
+        await startRefreshForTab(id, { interval: seconds, jitterMode: 'off' });
+        const name = tabAlarmName(id);
+        const due = { ...alarms.get(name), scheduledTime: Date.now() - 1150 };
+        local['tab_' + id + '_lastArmed'] = due.scheduledTime - seconds * 1000;
+        alarms.set(name, due);
+        let reads = 0;
+        chrome.alarms.get = async key => {
+            if (key === name && ++reads === 2) {
+                if (due.periodInMinutes) alarms.set(key, { ...due, scheduledTime: due.scheduledTime + seconds * 1000 });
+                else alarms.delete(key);
+                await chrome.alarms.onAlarm.fire(due);
+            }
+            return getAlarm(key);
+        };
+        await forceCheckAlarmForTab(id);
+        assert.equal(reloads.filter(event => event.id === id).length, 1);
+        assert.ok(alarms.get(name)?.scheduledTime > Date.now());
+    });
+}
 
 console.log(`Reload races: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
