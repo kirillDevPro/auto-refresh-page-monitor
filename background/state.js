@@ -8,6 +8,17 @@ import { tabAlarmName } from './constants.js';
 const activeTabRefreshers = {};
 const pendingReads = new Map();
 const tabUpdates = new Map();
+const navigatingTabs = new Set();
+
+/**
+ * Capture a navigation event before the first await. It may have woken the
+ * worker itself, in which case tabs.get already reports the finished page.
+ * @returns {Function} Release the observation when the event handler finishes.
+ */
+export function beginTabNavigation(tabId) {
+    navigatingTabs.add(tabId);
+    return () => navigatingTabs.delete(tabId);
+}
 
 /**
  * Queue a read/modify/write operation behind earlier updates to the same tab.
@@ -67,6 +78,7 @@ export function alarmRemainingSeconds(alarm) {
  */
 export async function updateTabStorageAndState(tabId, settings) {
     const key = `tab_${tabId}`;
+    if (settings && !settings.isAutoRefresh) delete settings.awaitingLoadStart;
 
     let remainingTime = 0;
     if (settings && settings.isActive && !settings.isPaused && settings.interval) {
@@ -104,9 +116,10 @@ export async function getTabState(tabId) {
                 const state = result[key] || {};
                 // A worker can wake during an automatic navigation, or long after
                 // its completion was missed. Only the former still owns a load.
-                if (state.isAutoRefresh) {
+                if (state.isAutoRefresh && !navigatingTabs.has(tabId)) {
                     const tab = await chrome.tabs.get(tabId).catch(() => null);
-                    state.isAutoRefresh = tab?.status === 'loading';
+                    state.isAutoRefresh = tab?.status === 'loading' || navigatingTabs.has(tabId);
+                    if (!state.isAutoRefresh) delete state.awaitingLoadStart;
                 }
                 // A write or cleanup may have completed while storage was reading.
                 if (pendingReads.get(tabId) !== read || activeTabRefreshers[tabId]) return;

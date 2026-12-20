@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { tabs, alarms, local, sync, badges, reloads, fire } from './fixtures/worker.mjs';
 import { tabAlarmName, recoverAlarmName } from '../background/constants.js';
 import { initializeAlarmHandler } from '../background/alarmHandler.js';
-import { getTabState, initializeStateManagement } from '../background/state.js';
+import { getTabState, initializeStateManagement, clearTabState } from '../background/state.js';
 import { getGlobalAppSettings, loadGlobalSettings, updateGlobalAppSettings, setupGlobalSettingsListener } from '../background/settings.js';
 import { applyScheduledRefreshIfNeeded, reapplyScheduledRefreshesToAllTabs, reapplyTimersOnStartup } from '../background/scheduler.js';
 import { pauseRefreshForTab, resumeRefreshForTab, startRefreshForTab } from '../background/messageHandler.js';
@@ -227,7 +227,81 @@ for (const scheduled of [false, true]) {
         await chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tab);
         assert.ok(alarms.get(name).scheduledTime > Date.now() + 44000);
     });
+
+    await check('completion itself can wake the worker, scheduled=' + scheduled, async () => {
+        const id = scheduled ? 27 : 26;
+        const name = tabAlarmName(id);
+        const tab = { id, url, status: 'loading' };
+        tabs.set(id, tab);
+        if (scheduled) await applyScheduledRefreshIfNeeded(id, url);
+        else await startRefreshForTab(id, { interval: 45, jitterMode: 'off' });
+        await fire(id);
+        await chrome.tabs.onUpdated.fire(id, { status: 'loading' }, tab);
+        clearTabState(id);
+        clearBadgeTimer(id);
+        const deadline = Date.now() + 5000;
+        alarms.get(name).scheduledTime = deadline;
+        tab.status = 'complete';
+        await chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tab);
+        assert.equal(alarms.get(name).scheduledTime, deadline);
+        assert.equal(local['tab_' + id].isAutoRefresh, false);
+    });
+
+    await check('worker suspension before the first loading event, scheduled=' + scheduled, async () => {
+        const id = scheduled ? 30 : 29;
+        const tab = { id, url, status: 'loading' };
+        const name = tabAlarmName(id);
+        tabs.set(id, tab);
+        if (scheduled) await applyScheduledRefreshIfNeeded(id, url);
+        else await startRefreshForTab(id, { interval: 45, jitterMode: 'off' });
+        await fire(id);
+        // A slow response can wake a different worker with its first 'loading'.
+        clearTabState(id);
+        clearBadgeTimer(id);
+        const deadline = Date.now() + 5000;
+        alarms.get(name).scheduledTime = deadline;
+        assert.equal(local['tab_' + id].awaitingLoadStart, true);
+        await chrome.tabs.onUpdated.fire(id, { status: 'loading' }, tab);
+        assert.equal(local['tab_' + id].awaitingLoadStart, undefined);
+        assert.equal(local['tab_' + id].isAutoRefresh, true);
+        tab.status = 'complete';
+        await chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tab);
+        assert.equal(alarms.get(name).scheduledTime, deadline);
+        assert.equal(local['tab_' + id].isAutoRefresh, false);
+    });
 }
+
+await check('a slow marker cleanup cannot reapply an earlier URL after a later navigation', async () => {
+    const id = 28;
+    const tab = { id, url };
+    tabs.set(id, tab);
+    await applyScheduledRefreshIfNeeded(id, url);
+    await fire(id);
+    await chrome.tabs.onUpdated.fire(id, { status: 'loading' }, tab);
+    const writing = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const { set } = chrome.storage.local;
+    chrome.storage.local.set = async data => {
+        if (data.tab_28) {
+            writing.resolve();
+            await release.promise;
+        }
+        return set(data);
+    };
+    try {
+        const first = chrome.tabs.onUpdated.fire(id, { status: 'loading', url }, { ...tab });
+        await writing.promise;
+        tab.url = 'https://other.example/';
+        const last = chrome.tabs.onUpdated.fire(id, { url: tab.url }, tab);
+        await new Promise(resolve => setImmediate(resolve));
+        release.resolve();
+        await Promise.all([first, last]);
+        assert.equal((await getTabState(id)).isActive, false);
+        assert.equal(alarms.has(tabAlarmName(id)), false);
+    } finally {
+        chrome.storage.local.set = set;
+    }
+});
 
 await check('unchanged rules restore missing badges without rewriting tab state', async () => {
     local.globalLists.scheduledRefreshes = Array.from({ length: 200 }, (_, i) =>

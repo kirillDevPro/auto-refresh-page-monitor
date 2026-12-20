@@ -5,12 +5,12 @@
 // extension auto-refreshes from user manual reloads to decide whether to reset the
 // timer, and keeps the toolbar icon/badge in sync with each tab's state.
 import { ensureGlobalSettingsLoaded } from './settings.js';
-import { getTabState, clearTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
+import { beginTabNavigation, getTabState, clearTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed, isTabClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName } from './constants.js';
-import { clearReloadMarker, takeExpectedReloadStart } from './reload.js';
+import { handleLoadStart } from './reload.js';
 
 // Injected from scheduler.js via initializeTabLifecycleHandlers — avoids a circular import.
 let applyScheduledRefreshIfNeededFunc;
@@ -35,7 +35,6 @@ export function initializeTabLifecycleHandlers(dependencies) {
 async function handleTabRemoved(tabId) {
     // Mark tab as closed IMMEDIATELY to prevent race conditions with intervals
     markTabAsClosed(tabId);
-    takeExpectedReloadStart(tabId);
 
     try {
         await cleanupRefresher(tabId);
@@ -92,53 +91,38 @@ const handleTabComplete = serializeTabUpdates(async tabId => {
  * @param {chrome.tabs.Tab} tab The current tab object; bails out if it has no url.
  */
 async function handleTabUpdated(tabId, changeInfo, tab) {
+    const loading = changeInfo.status === 'loading';
+    const navigating = loading || changeInfo.status === 'complete';
+    if (!navigating && !changeInfo.url) return;
+    const finish = navigating ? beginTabNavigation(tabId) : null;
     try {
-        if (changeInfo.status === 'loading' && !takeExpectedReloadStart(tabId)) {
-            await clearReloadMarker(tabId);
-        }
-        if (changeInfo.status === 'complete') takeExpectedReloadStart(tabId);
-        if (!tab?.url) return;
-
-        if (changeInfo.status === 'complete') {
-            // globalAppSettings is kept fresh in-memory via the onChanged listener, so there is
-            // no need to re-read it from storage on every 'complete'. But after a COLD SW start
-            // (onChanged stays silent without a write) the state is still empty — load it ONCE;
-            // afterwards this is a cheap synchronous flag check, with no storage read.
-            if (!await ensureGlobalSettingsLoaded('tabComplete')) return;
-            if (applyScheduledRefreshIfNeededFunc) {
-                await applyScheduledRefreshIfNeededFunc(tabId, tab.url);
-            }
-
-            await handleTabComplete(tabId);
-        } else if (changeInfo.url) {
-            // URL changed without a full reload (SPA History-API navigation, e.g. Home Assistant).
-            // Re-check scheduled rules against the new URL: a scheduled tab that drifted onto a
-            // non-matching page is deactivated immediately (and its countdown badge stops), while a
-            // tab that landed on a matching page is activated — neither fires a 'complete' event.
-            // Manual refreshes are unaffected: applyScheduledRefreshIfNeeded early-returns for
-            // active non-scheduled tabs.
-            if (!await ensureGlobalSettingsLoaded('tabNavigation')) return;
-            if (applyScheduledRefreshIfNeededFunc) {
-                await applyScheduledRefreshIfNeededFunc(tabId, tab.url);
-            }
-            const currentSettings = await getTabState(tabId);
-            if (currentSettings && currentSettings.isActive) {
-                await updateIcon(tabId, currentSettings.isPaused ? 'paused' : 'active', currentSettings.interval);
-            } else if (currentSettings) {
-                await updateIcon(tabId, 'idle');
-            }
-        } else if (changeInfo.status === 'loading') {
-            const currentSettings = await getTabState(tabId);
-
-            if (currentSettings && currentSettings.isActive) {
-                await updateIcon(tabId, currentSettings.isPaused ? 'paused' : 'active', currentSettings.interval);
-            } else if (currentSettings) {
-                await updateIcon(tabId, 'idle');
-            }
-        }
+        // Enqueue the load first, without delaying this URL behind a
+        // subsequent navigation. The scheduler uses the same per-tab queue.
+        const start = loading ? handleLoadStart(tabId) : null;
+        await Promise.all([start, applyTabUpdate(tabId, changeInfo, tab)]);
     } catch (e) {
-        // Silently ignore "tab not found" errors - cleanup is handled by onRemoved
         if (!isTabNotFoundError(e)) console.warn(`handleTabUpdated failed for tab ${tabId}:`, e.message);
+    } finally {
+        finish?.();
+    }
+}
+
+/** Re-evaluate the URL and badge while preserving event order. */
+async function applyTabUpdate(tabId, changeInfo, tab) {
+    if (!tab?.url) return;
+    const complete = changeInfo.status === 'complete';
+    // SPA navigation can change the URL without delivering a completion.
+    if (complete || changeInfo.url) {
+        if (!await ensureGlobalSettingsLoaded(complete ? 'tabComplete' : 'tabNavigation')) return;
+        await applyScheduledRefreshIfNeededFunc?.(tabId, tab.url);
+    }
+    if (complete) return handleTabComplete(tabId);
+
+    const settings = await getTabState(tabId);
+    if (settings.isActive) {
+        await updateIcon(tabId, settings.isPaused ? 'paused' : 'active', settings.interval);
+    } else {
+        await updateIcon(tabId, 'idle');
     }
 }
 

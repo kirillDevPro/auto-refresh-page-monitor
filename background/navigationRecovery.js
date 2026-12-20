@@ -24,7 +24,7 @@ import { resolveRecoverMode, ensureGlobalSettingsLoaded, isAllowedByUrlRules } f
 import { isRefreshableUrl } from './scheduler.js';
 import { scheduleAlarm, scheduleTabRefresh } from './alarmUtils.js';
 import { tryAcquireTab, releaseTab, isReloadCancelled } from './inFlightTabs.js';
-import { prepareReload, clearReloadMarker, reloadTab } from './reload.js';
+import { prepareReload, clearReloadMarker } from './reload.js';
 import { applyJitter } from './jitter.js';
 import { updateIcon, isTabClosed, markTabAsClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
@@ -353,7 +353,7 @@ const doRecoveryReloadImpl = trackRecovery(async (tabId, isCurrent) => {
             return;
         }
         // Never hold the state queue while Chrome reloads the page.
-        await reloadTab(tabId, { bypassCache: true });
+        await chrome.tabs.reload(tabId, { bypassCache: true });
         if (!isReloadCancelled(tabId)) {
             await updateIcon(tabId, 'updated');
             setTimeout(() => {

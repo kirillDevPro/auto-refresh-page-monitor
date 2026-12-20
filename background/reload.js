@@ -8,31 +8,13 @@ import { isReloadCancelled } from './inFlightTabs.js';
 import { isAllowedByUrlRules, resolveRecoverMode } from './settings.js';
 import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
 
-// Chrome can deliver 'loading' after tabs.reload resolves. Only the next
-// navigation belongs to that call, even if its 'complete' never arrives.
-const expectedStarts = new Set();
-
-/** Consume a pending automatic navigation on its first event or tab removal. */
-export function takeExpectedReloadStart(tabId) {
-    return expectedStarts.delete(tabId);
-}
-
-/** Only an actual reload may claim the next navigation event. */
-export async function reloadTab(tabId, options) {
-    expectedStarts.add(tabId);
-    try {
-        await chrome.tabs.reload(tabId, options);
-    } catch (error) {
-        expectedStarts.delete(tabId);
-        throw error;
-    }
-}
-
 /** Mark an extension-initiated load so completion preserves the countdown. */
 const markReload = serializeTabUpdates(async tabId => {
     const state = await getTabState(tabId);
     if (isTabClosed(tabId) || isReloadCancelled(tabId) || !state.isActive || state.isPaused) return false;
     state.isAutoRefresh = true;
+    // The response can arrive after this worker has gone to sleep.
+    state.awaitingLoadStart = true;
     await updateTabStorageAndState(tabId, state);
     return true;
 });
@@ -68,6 +50,20 @@ export async function prepareReload(tabId, pendingRecovery) {
     if (!await markReload(tabId)) return;
     return checkTarget(tabId, pendingRecovery);
 }
+
+/**
+ * The first load belongs to our request. A second load supersedes it even
+ * when Chrome omitted the previous completion. Persist the transition so
+ * both events may be handled by different worker instances.
+ */
+export const handleLoadStart = serializeTabUpdates(async tabId => {
+    if (isTabClosed(tabId)) return;
+    const state = await getTabState(tabId);
+    if (!state.isAutoRefresh) return;
+    state.isAutoRefresh = state.awaitingLoadStart === true;
+    delete state.awaitingLoadStart;
+    await updateTabStorageAndState(tabId, state);
+});
 
 /** Undo only our marker if Chrome rejected the reload. */
 export const clearReloadMarker = serializeTabUpdates(async tabId => {
