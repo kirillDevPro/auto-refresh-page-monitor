@@ -2,7 +2,7 @@
  * Match persisted timers to the tabs Chrome restored. Tab ids change between
  * browser sessions. Never carry a timer across ids on a worker-only restart.
  */
-import { tabAlarmName, recoverAlarmName, clampInterval } from './constants.js';
+import { tabAlarmName, recoverAlarmName, clampInterval, TAB_ALARM_PREFIX } from './constants.js';
 import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js';
 import { cancelPendingReload, isRefreshInFlight } from './inFlightTabs.js';
 
@@ -258,6 +258,19 @@ async function remapTimers() {
     }
 }
 
+/** A worker can exit between creating an alarm and retiring its initial delay. */
+async function recoverPendingCountdowns(session) {
+    const pending = Object.keys(session).filter(key => key.startsWith(PENDING_PREFIX + TAB_ALARM_PREFIX));
+    if (!pending.length) return;
+    const live = new Set((await chrome.alarms.getAll()).map(alarm => alarm.name));
+    await Promise.all(pending.map(key => {
+        const name = key.slice(PENDING_PREFIX.length);
+        const id = Number(name.slice(TAB_ALARM_PREFIX.length));
+        pendingCountdowns.set(name, session[key]);
+        if (live.has(name) || isRefreshInFlight(id)) return finishTimerRestore(name);
+    }));
+}
+
 /** Return the pending startup barrier, or nothing once this worker is ready. */
 export function ensureTimerSession() {
     if (sessionReady || !chrome.storage.session) return;
@@ -272,9 +285,7 @@ export function ensureTimerSession() {
                 for (const [name, seconds] of pendingCountdowns) initial[PENDING_PREFIX + name] = seconds;
                 await chrome.storage.session.set(initial);
             } else {
-                for (const [key, seconds] of Object.entries(session)) {
-                    if (key.startsWith(PENDING_PREFIX)) pendingCountdowns.set(key.slice(PENDING_PREFIX.length), seconds);
-                }
+                await recoverPendingCountdowns(session);
             }
             sessionReady = true;
         })().catch(error => {

@@ -33,7 +33,7 @@ function popup(tabId) {
     return new Promise(resolve => chrome.runtime.onMessage.fire({ action: 'getTabState', tabId }, {}, resolve));
 }
 
-for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual', 'rule-fresh', 'same-pause', 'same-popup', 'resume', 'rule-resume'].entries()) {
+for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual', 'rule-fresh', 'same-pause', 'same-popup', 'resume', 'rule-resume', 'armed'].entries()) {
     const id = index + 20;
     const url = 'https://restore.example/' + path;
     const tab = { id, url, index, windowId: 1, status: 'complete' };
@@ -42,7 +42,7 @@ for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual', 
     const source = path.startsWith('same-') ? id : index + 1;
     local['tab_' + source] = {
         isActive: true, isPaused: path.endsWith('resume'), isScheduled: ['rule-scheduled', 'rule-resume'].includes(path),
-        interval: index === 1 ? 45 : 600, jitterMode: 'off', alarmName: tabAlarmName(source),
+        interval: ['popup', 'armed'].includes(path) ? 45 : 600, jitterMode: 'off', alarmName: tabAlarmName(source),
         restore: await timerIdentity(tab)
     };
     if (path.endsWith('resume')) local['tab_' + source].remainingTimeOnPause = 175;
@@ -70,6 +70,8 @@ try {
     const first = await import('../background/timerSession.js?prior-worker');
     await first.ensureTimerSession();
     assert.ok(session.timerSessionReady && !alarms.size);
+    // The alarm was created, but the worker exited before clearing the pending key.
+    await chrome.alarms.create(tabAlarmName(29), { delayInMinutes: 45 / 60 });
     const set = chrome.storage.local.set;
     chrome.storage.local.set = data => {
         if (data.tab_21_lastArmed) throw new Error('test stamp failure');
@@ -85,7 +87,11 @@ try {
     ]);
     await Promise.all([startup, earlier, ...completions]);
     chrome.storage.local.set = set;
-    assert.deepEqual(session, { timerSessionReady: true }, 'all initial deadlines were consumed or cancelled');
+    await check('a surviving one-shot consumes its previous pending marker', async () => {
+        alarms.delete(tabAlarmName(29));
+        assert.equal((await popup(29)).remainingTimeForPopup, 0);
+        assert.deepEqual(session, { timerSessionReady: true }, 'all initial deadlines were consumed or cancelled');
+    });
     for (const id of [27, 28]) {
         await check('an earlier completion cannot reset the resumed delay on ' + id, async () => {
             assert.equal((await popup(id)).remainingTimeForPopup, 175);
