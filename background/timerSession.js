@@ -2,9 +2,9 @@
  * Match persisted timers to the tabs Chrome restored. Tab ids change between
  * browser sessions. Never carry a timer across ids on a worker-only restart.
  */
-import { tabAlarmName, recoverAlarmName } from './constants.js';
+import { tabAlarmName, recoverAlarmName, clampInterval } from './constants.js';
 import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js';
-import { cancelPendingReload } from './inFlightTabs.js';
+import { cancelPendingReload, isRefreshInFlight } from './inFlightTabs.js';
 
 const SESSION_KEY = 'timerSessionReady';
 let preparation;
@@ -12,6 +12,17 @@ let sessionReady = false;
 let upgrading = false;
 let browserStarted = false;
 const transferredAt = new Map();
+const pendingCountdowns = new Map();
+
+/** Before the first arm, popup reads and pause share the initial interval. */
+export function pendingCountdown(alarmName) {
+    return pendingCountdowns.get(alarmName) ?? 0;
+}
+
+/** An armed or deliberately removed timer no longer needs its startup value. */
+export function finishTimerRestore(alarmName) {
+    pendingCountdowns.delete(alarmName);
+}
 
 /** Ignore a delayed alarm queued for the previous occupant of a reused id. */
 export function predatesTimerTransfer(tabId, scheduledTime) {
@@ -161,7 +172,13 @@ async function planRemap(keys, states) {
         if (idle.stoppedByUser && !inPlaceUpgrade) continue;
         expired.delete(id);
     }
-    return { updates, expired, hasTransfers: records.length > 0 };
+    const active = new Map();
+    for (const { id } of candidates) {
+        const key = `tab_${id}`;
+        const timer = updates[key] || (!expired.has(id) && states[key]);
+        if (timer?.isActive && !timer.isPaused) active.set(id, clampInterval(timer.interval));
+    }
+    return { updates, expired, active, hasTransfers: records.length > 0 };
 }
 
 /**
@@ -200,8 +217,8 @@ async function remapTimers() {
         await waitForStartupBatch();
         plan = await planRemap(keys, states);
     }
-    const { updates, expired } = plan;
-    if (!expired.size) return;
+    const { updates, expired, active } = plan;
+    if (!expired.size && !active.size) return;
     const obsolete = new Set();
     for (const id of expired) {
         obsolete.add(tabAlarmName(id));
@@ -225,6 +242,14 @@ async function remapTimers() {
         }
     }
     if (remove.length) await chrome.storage.local.remove(remove);
+    // The durable arming timestamp is best effort. Only a surviving alarm
+    // or an in-flight delivery proves this timer already has a deadline.
+    const surviving = new Set(alarms.filter(a => !obsolete.has(a.name)).map(a => a.name));
+    pendingCountdowns.clear();
+    for (const [id, seconds] of active) {
+        const name = tabAlarmName(id);
+        if (!surviving.has(name) && !isRefreshInFlight(id)) pendingCountdowns.set(name, seconds);
+    }
 }
 
 /** Return the pending startup barrier, or nothing once this worker is ready. */
@@ -244,4 +269,9 @@ export function ensureTimerSession() {
         });
     }
     return preparation;
+}
+
+/** Navigation events received before remapping need their tab snapshot checked. */
+export function isTimerSessionReady() {
+    return sessionReady || !chrome.storage.session;
 }

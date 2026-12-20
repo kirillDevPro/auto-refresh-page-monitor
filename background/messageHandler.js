@@ -224,7 +224,7 @@ async function pauseTimer(tabId) {
     }
     tabSettings.isPaused = true;
     tabSettings.isAutoRefresh = false;
-    const remainingTimeForPopup = await getRemainingTimeForAlarm(tabAlarmName(tabId), tabId);
+    const remainingTimeForPopup = await getRemainingTimeForAlarm(tabAlarmName(tabId));
     tabSettings.remainingTimeOnPause = remainingTimeForPopup;
     // clearTabAlarms, not a bare alarms.clear, is the single teardown: removes the canonical + fallback
     // alarm AND the tab_{id}_lastArmed stamp, like stop/deactivate/close.
@@ -459,7 +459,7 @@ const handleTabPreference = serializeTabUpdates(async (tabId, request, safeSendR
         case 'getTabState':
             let remainingTimeForPopup = 0;
             if (tabSettings.isActive && !tabSettings.isPaused && tabSettings.alarmName) {
-                remainingTimeForPopup = await getRemainingTimeForAlarm(tabSettings.alarmName, tabId);
+                remainingTimeForPopup = await getRemainingTimeForAlarm(tabSettings.alarmName);
             } else if (tabSettings.isActive && tabSettings.isPaused) {
                 remainingTimeForPopup = tabSettings.remainingTimeOnPause !== undefined ? tabSettings.remainingTimeOnPause : tabSettings.interval;
             }

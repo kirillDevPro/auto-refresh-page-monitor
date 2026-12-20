@@ -28,18 +28,23 @@ function popup(tabId) {
     return new Promise(resolve => chrome.runtime.onMessage.fire({ action: 'getTabState', tabId }, {}, resolve));
 }
 
-for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual'].entries()) {
+for (const [index, path] of ['pause', 'popup', 'rule-scheduled', 'rule-manual', 'rule-fresh', 'same-pause', 'same-popup'].entries()) {
     const id = index + 20;
     const url = 'https://restore.example/' + path;
     const tab = { id, url, index, windowId: 1, status: 'complete' };
     tabs.set(id, tab);
-    local['tab_' + (index + 1)] = {
+    if (path === 'rule-fresh') continue;
+    const source = index >= 5 ? id : index + 1;
+    local['tab_' + source] = {
         isActive: true, isPaused: false, isScheduled: path === 'rule-scheduled',
-        interval: 600, jitterMode: 'off', alarmName: tabAlarmName(index + 1),
+        interval: index === 1 ? 45 : 600, jitterMode: 'off', alarmName: tabAlarmName(source),
         restore: await timerIdentity(tab)
     };
+    if (source === id) {
+        local['tab_' + id + '_lastArmed'] = Date.now() - 15000;
+        local['tab_' + id + '_remainingTime'] = 600;
+    }
 }
-tabs.set(24, { id: 24, url: 'https://restore.example/rule-fresh', index: 4, windowId: 1 });
 local.tab_24 = { isActive: false, stoppedByUser: true };
 let passed = 0;
 let failed = 0;
@@ -55,17 +60,28 @@ async function check(label, run) {
 }
 
 try {
+    const set = chrome.storage.local.set;
+    chrome.storage.local.set = data => {
+        if (data.tab_21_lastArmed) throw new Error('test stamp failure');
+        return set(data);
+    };
     const startup = reapplyTimersOnStartup();
-    const [early] = await Promise.all([
-        popup(21), command('toggle-pause', tabs.get(20)),
+    const earlier = chrome.tabs.onUpdated.fire(22, { status: 'complete' }, tabs.get(22));
+    const [early, same] = await Promise.all([
+        popup(21), popup(26), command('toggle-pause', tabs.get(20)), command('toggle-pause', tabs.get(25)),
         command('toggle-refresh', tabs.get(22)), command('toggle-refresh', tabs.get(23))
     ]);
-    await startup;
+    await Promise.all([startup, earlier]);
+    chrome.storage.local.set = set;
     await check('a previous browser session cannot suppress a new occupant of a reused id', () => {
         assert.ok(local.tab_24.isScheduled && alarms.has(tabAlarmName(24)));
     });
     await check('popup reads the pending countdown before the first alarm', () => {
-        assert.equal(early.remainingTimeForPopup, 600);
+        assert.equal(early.remainingTimeForPopup, 45);
+    });
+    await check('a surviving id without a surviving alarm still has a pending countdown', () => {
+        assert.equal(same.remainingTimeForPopup, 600);
+        assert.equal(local.tab_25.remainingTimeOnPause, 600);
     });
     await check('pause and resume before the first alarm preserve the interval', async () => {
         assert.equal(local.tab_20.remainingTimeOnPause, 600);
@@ -74,6 +90,8 @@ try {
         assert.equal(resumed.remainingTimeForPopup, 600);
     });
     await check('a genuinely expired alarm still reports zero', async () => {
+        assert.equal(local.tab_21_lastArmed, undefined);
+        assert.equal(alarms.get(tabAlarmName(21)).periodInMinutes, undefined);
         alarms.get(tabAlarmName(21)).scheduledTime = Date.now() - 5000;
         assert.equal((await popup(21)).remainingTimeForPopup, 0);
         alarms.delete(tabAlarmName(21));

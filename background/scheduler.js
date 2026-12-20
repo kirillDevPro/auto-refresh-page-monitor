@@ -47,21 +47,26 @@ export function initializeScheduler(dependencies) {
  * @param {number} tabId
  * @param {string} url - the tab's current URL
  * @param {object} [options] - Startup or navigation context, including a tab snapshot when available.
- * @returns {Promise<void>}
+ * @returns {Promise<void|false>} False when a stale navigation must be discarded.
  */
-export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, { startup, tab, urlChanged } = {}) => {
-    if (isTabClosed(tabId)) return;
+export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, options = {}) => {
+    const { startup, urlChanged, navigation, verifySnapshot } = options;
+    let { tab } = options;
+    if (isTabClosed(tabId)) return false;
+    if (navigation && !await ensureGlobalSettingsLoaded(navigation)) return false;
     const currentTabSettings = await getTabState(tabId);
     // A worker wakeup is not a new navigation. A stop that already ran in
     // this queue wins until the page navigates or the rules are reapplied.
     if (startup && currentTabSettings.stoppedByUser) return;
     // Earlier tabs can take time to restore. A navigation or move received
     // since the initial query must win over that old startup snapshot.
-    if (startup && (currentTabSettings.isActive || getGlobalAppSettings().scheduledRefreshes?.length)) {
+    if (verifySnapshot || (startup && (currentTabSettings.isActive || getGlobalAppSettings().scheduledRefreshes?.length))) {
         try {
-            tab = await chrome.tabs.get(tabId);
+            const current = await chrome.tabs.get(tabId);
+            if (verifySnapshot && (current.url !== tab?.url || current.pendingUrl !== tab?.pendingUrl)) return false;
+            tab = current;
         } catch (error) {
-            if (isTabNotFoundError(error)) return;
+            if (isTabNotFoundError(error)) return false;
             throw error;
         }
         url = restoredPageUrl(tab);

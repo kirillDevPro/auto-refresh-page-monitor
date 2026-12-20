@@ -3,7 +3,7 @@
 // helpers and the single rounding-policy source for an alarm's remaining seconds, plus a
 // dependency-injected badge-update callback. Survives SW restarts via the storage mirror.
 import { tabAlarmName } from './constants.js';
-import { ensureTimerSession } from './timerSession.js';
+import { ensureTimerSession, pendingCountdown } from './timerSession.js';
 
 // In-memory cache of tab states { tabId: { settings... }}
 const activeTabRefreshers = {};
@@ -140,20 +140,14 @@ export async function getTabState(tabId) {
 
 /**
  * Report a live alarm's remaining seconds. An early control can arrive after
- * transfer wrote the countdown but before the first alarm was armed. A stamp
- * distinguishes a consumed one-shot from that initial unarmed state.
+ * a timer was matched but before the first alarm was armed.
  * @param {string} alarmName - The alarm name to query.
- * @param {number} [tabId] - Allow the initial countdown for a popup read or pause.
  * @returns {Promise<number>} Whole seconds until the alarm fires, or 0.
  */
-export async function getRemainingTimeForAlarm(alarmName, tabId) {
+export async function getRemainingTimeForAlarm(alarmName) {
     try {
         const alarm = await chrome.alarms.get(alarmName);
-        if (alarm || tabId === undefined) return alarmRemainingSeconds(alarm);
-        const armed = `tab_${tabId}_lastArmed`;
-        const remaining = `tab_${tabId}_remainingTime`;
-        const stored = await chrome.storage.local.get([armed, remaining]);
-        if (!stored[armed] && Number.isFinite(stored[remaining])) return Math.max(0, stored[remaining]);
+        return alarm ? alarmRemainingSeconds(alarm) : pendingCountdown(alarmName);
     } catch (e) {
     }
     return 0;

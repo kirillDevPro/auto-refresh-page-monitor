@@ -4,14 +4,13 @@
 // and SPA History-API navigation (changeInfo.url with no 'complete'), distinguishes
 // extension auto-refreshes from user manual reloads to decide whether to reset the
 // timer, and keeps the toolbar icon/badge in sync with each tab's state.
-import { ensureGlobalSettingsLoaded } from './settings.js';
 import { beginTabNavigation, getTabState, clearTabState, updateTabStorageAndState, serializeTabUpdates, syncTimerPositions } from './state.js';
 import { updateIcon, updateIconBadge, clearBadgeTimer, markTabAsClosed, isTabClosed } from './iconController.js';
 import { isTabNotFoundError } from './actionUtils.js';
 import { scheduleTabRefresh, clearTabAlarms } from './alarmUtils.js';
 import { tabAlarmName } from './constants.js';
 import { handleLoadStart } from './reload.js';
-import { ensureTimerSession, restoredPageUrl } from './timerSession.js';
+import { isTimerSessionReady, restoredPageUrl } from './timerSession.js';
 
 // Injected from scheduler.js via initializeTabLifecycleHandlers — avoids a circular import.
 let applyScheduledRefreshIfNeededFunc;
@@ -118,23 +117,19 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
 
 /** Re-evaluate the URL and badge while preserving event order. */
 async function applyTabUpdate(tabId, changeInfo, tab) {
-    const startup = ensureTimerSession();
-    if (startup) {
-        await startup;
-        // The event may describe a placeholder that Chrome has already
-        // replaced. Do not apply it to the freshly restored timer.
-        const current = await chrome.tabs.get(tabId);
-        if (current.url !== tab?.url || current.pendingUrl !== tab?.pendingUrl) return;
-        tab = current;
-    }
     // A temporary blank document can complete before Chrome commits the
     // restored web page. It must not invalidate that page's schedule or pause.
     if (!tab?.url || restoredPageUrl(tab) !== tab.url) return;
     const complete = changeInfo.status === 'complete';
     // SPA navigation can change the URL without delivering a completion.
     if (complete || changeInfo.url) {
-        if (!await ensureGlobalSettingsLoaded(complete ? 'tabComplete' : 'tabNavigation')) return;
-        await applyScheduledRefreshIfNeededFunc?.(tabId, tab.url, { tab, urlChanged: !!changeInfo.url });
+        // Join the tab queue synchronously. A stop received while startup
+        // is preparing storage must run after this earlier navigation.
+        const applied = await applyScheduledRefreshIfNeededFunc?.(tabId, tab.url, {
+            tab, urlChanged: !!changeInfo.url, navigation: complete ? 'tabComplete' : 'tabNavigation',
+            verifySnapshot: !isTimerSessionReady()
+        });
+        if (applied === false) return;
     }
     if (complete) return handleTabComplete(tabId);
 
