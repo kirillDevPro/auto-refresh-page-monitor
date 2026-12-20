@@ -112,20 +112,24 @@ async function readGlobalSettings() {
         ]);
         const syncPart = syncData.globalSettings || {};
 
-        // Migration: previously EVERYTHING (including the large lists) lived in sync.globalSettings
-        // and ran into the 8KB-per-item limit. If the lists are not in local yet, move them from
-        // the legacy sync object into local.globalLists and strip them from sync (freeing quota).
-        if (!localData.globalLists && !LOCAL_KEYS.some(key => key in changesDuringLoad)) {
-            const legacyLists = pickKeys(syncPart, LOCAL_KEYS);
-            if (Object.keys(legacyLists).length > 0) {
+        // A local edit may have completed before startup. Never overwrite it
+        // with legacy values or discard the only copy of an unmigrated list.
+        const legacyLists = pickKeys(syncPart, LOCAL_KEYS);
+        if (Object.keys(legacyLists).length && !LOCAL_KEYS.some(key => key in changesDuringLoad)) {
+            if (!localData.globalLists) {
                 await chrome.storage.local.set({ globalLists: legacyLists });
                 localData.globalLists = legacyLists;
-                // A concurrent save already replaced the legacy sync item.
-                // Never overwrite that newer item with the pre-migration copy.
-                if (!SYNC_KEYS.some(key => key in changesDuringLoad)) {
-                    await chrome.storage.sync.set({ globalSettings: pickKeys(syncPart, SYNC_KEYS) });
+            }
+            const migrated = Object.keys(legacyLists).filter(key => Array.isArray(localData.globalLists[key]));
+            if (migrated.length && !SYNC_KEYS.some(key => key in changesDuringLoad)) {
+                const prefs = { ...syncPart };
+                for (const key of migrated) delete prefs[key];
+                try {
+                    await chrome.storage.sync.set({ globalSettings: prefs });
+                } catch (error) {
+                    // The local copy is already durable. Retry cleanup at next startup.
+                    console.warn('Could not remove migrated lists from sync storage:', error.message);
                 }
-                console.log("Migrated rule lists from sync to local storage");
             }
         }
 

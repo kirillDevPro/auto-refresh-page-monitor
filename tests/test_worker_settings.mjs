@@ -134,6 +134,15 @@ await check('legacy lists migrate once without dropping prefs or changing upgrad
     assert.equal(settings.pauseWhileActiveEnabled, true);
 });
 
+await check('a completed local save wins when a legacy sync copy still exists', async () => {
+    local.globalLists = { blacklist: ['current'], whitelist: [], scheduledRefreshes: [] };
+    sync.globalSettings = { blacklist: ['obsolete'], theme: 'light', autoRestoreTimers: false };
+    await loadGlobalSettings();
+    assert.deepEqual(sync.globalSettings, { theme: 'light', autoRestoreTimers: false });
+    assert.deepEqual(local.globalLists.blacklist, ['current']);
+    assert.deepEqual(getGlobalAppSettings().blacklist, ['current']);
+});
+
 await check('a stale migration cannot overwrite either half of a concurrent save', async () => {
     delete local.globalLists;
     sync.globalSettings = { whitelist: ['legacy'], theme: 'dark' };
