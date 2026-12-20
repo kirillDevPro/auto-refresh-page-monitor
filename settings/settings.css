@@ -1376,10 +1376,24 @@ body.dark-theme .privacy-card-points li::before {
     box-shadow: var(--md-sys-elevation-1);
 }
 
+/* Narrow windows scroll only the table sideways, so every column stays reachable
+   while the pagination below it stays in view. */
+.urls-table-scroll {
+    overflow-x: auto;
+}
+
 #urls-table {
     width: 100%;
+    /* Below this width the fixed columns would break headers letter by letter;
+       wider containers keep the full-width layout unchanged. */
+    min-width: 600px;
     border-collapse: collapse;
     table-layout: fixed;
+}
+
+/* The centered "no data" row must stay inside the visible area. */
+#urls-table:has(td[colspan]) {
+    min-width: 0;
 }
 
 #urls-table th {
