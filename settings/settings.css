@@ -1655,6 +1655,14 @@ body.dark-theme .privacy-card-points li::before {
     }
 }
 
+/* A 1fr track cannot shrink below its longest word, so two columns of stat cards
+   overflow on phone widths with long labels (de "Durchschnittliches"). */
+@media (max-width: 440px) {
+    .stats-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 /* ============================================
    DARK THEME - MATERIAL DESIGN 3
    ============================================ */
