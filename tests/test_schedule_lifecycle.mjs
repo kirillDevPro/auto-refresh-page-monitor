@@ -269,6 +269,44 @@ for (const scheduled of [false, true]) {
         assert.equal(alarms.get(name).scheduledTime, deadline);
         assert.equal(local['tab_' + id].isAutoRefresh, false);
     });
+
+    for (const stage of ['marker', 'target']) {
+        await check(`manual navigation wins during ${stage} check, scheduled=${scheduled}`, async () => {
+            const id = 31 + 2 * Number(scheduled) + Number(stage === 'target');
+            const tab = { id, url };
+            const key = 'tab_' + id;
+            tabs.set(id, tab);
+            if (scheduled) await applyScheduledRefreshIfNeeded(id, url);
+            else await startRefreshForTab(id, { interval: 45, jitterMode: 'off' });
+            const entered = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            const { set } = chrome.storage.local;
+            const { get } = chrome.tabs;
+            const hold = () => { entered.resolve(); return release.promise; };
+            chrome.storage.local.set = async data => {
+                if (stage === 'marker' && data[key]?.isAutoRefresh) await hold();
+                return set(data);
+            };
+            chrome.tabs.get = async tabId => {
+                if (stage === 'target' && local[key]?.isAutoRefresh) await hold();
+                return get(tabId);
+            };
+            try {
+                const fired = fire(id);
+                await entered.promise;
+                const manual = chrome.tabs.onUpdated.fire(id, { status: 'loading' }, tab);
+                release.resolve();
+                await Promise.all([fired, manual]);
+                assert.equal(reloads.filter(event => event.id === id).length, 0);
+                assert.equal(local[key].isAutoRefresh, false);
+                assert.equal(local[key].refreshCount, 0);
+                assert.ok(alarms.has(tabAlarmName(id)), 'a skipped one-shot must be rearmed');
+            } finally {
+                chrome.storage.local.set = set;
+                chrome.tabs.get = get;
+            }
+        });
+    }
 }
 
 await check('a slow marker cleanup cannot reapply an earlier URL after a later navigation', async () => {

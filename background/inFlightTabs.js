@@ -21,7 +21,26 @@ const inFlight = new Map();
  */
 export function tryAcquireTab(tabId, refresh = false) {
     if (inFlight.has(tabId)) return false;
-    inFlight.set(tabId, { refresh, cancelled: false });
+    inFlight.set(tabId, { refresh, cancelled: false, phase: 'preparing' });
+    return true;
+}
+
+/**
+ * A navigation received before the reload request was issued belongs to the
+ * page. Skip this attempt but let the owner rearm its consumed alarm.
+ */
+export function interruptPreparingReload(tabId) {
+    const owner = inFlight.get(tabId);
+    if (!owner || owner.phase === 'issued') return false;
+    owner.phase = 'interrupted';
+    return true;
+}
+
+/** Claim the next load only after all asynchronous target checks succeeded. */
+export function claimReloadStart(tabId) {
+    const owner = inFlight.get(tabId);
+    if (owner?.phase !== 'preparing' || owner.cancelled) return false;
+    owner.phase = 'issued';
     return true;
 }
 

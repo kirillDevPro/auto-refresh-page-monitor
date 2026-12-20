@@ -4,7 +4,7 @@
  */
 import { getTabState, updateTabStorageAndState, serializeTabUpdates } from './state.js';
 import { isTabClosed } from './iconController.js';
-import { isReloadCancelled } from './inFlightTabs.js';
+import { claimReloadStart, interruptPreparingReload, isReloadCancelled } from './inFlightTabs.js';
 import { isAllowedByUrlRules, resolveRecoverMode } from './settings.js';
 import { isRefreshableUrl, urlMatchesAnyEnabledSchedule, deactivateScheduledTab } from './scheduler.js';
 
@@ -33,7 +33,7 @@ const checkTarget = serializeTabUpdates(async (tabId, pendingRecovery) => {
         await deactivateScheduledTab(tabId, state);
         return;
     }
-    if (!canRecover || !isRefreshableUrl(url) || !isAllowedByUrlRules(url)) {
+    if (!canRecover || !isRefreshableUrl(url) || !isAllowedByUrlRules(url) || !claimReloadStart(tabId)) {
         state.isAutoRefresh = false;
         await updateTabStorageAndState(tabId, state);
         return;
@@ -56,14 +56,19 @@ export async function prepareReload(tabId, pendingRecovery) {
  * when Chrome omitted the previous completion. Persist the transition so
  * both events may be handled by different worker instances.
  */
-export const handleLoadStart = serializeTabUpdates(async tabId => {
+const recordLoadStart = serializeTabUpdates(async (tabId, interrupted) => {
     if (isTabClosed(tabId)) return;
     const state = await getTabState(tabId);
     if (!state.isAutoRefresh) return;
-    state.isAutoRefresh = state.awaitingLoadStart === true;
+    state.isAutoRefresh = !interrupted && state.awaitingLoadStart === true;
     delete state.awaitingLoadStart;
     await updateTabStorageAndState(tabId, state);
 });
+
+/** Interrupt preparation synchronously, before joining the per-tab queue. */
+export function handleLoadStart(tabId) {
+    return recordLoadStart(tabId, interruptPreparingReload(tabId));
+}
 
 /** Undo only our marker if Chrome rejected the reload. */
 export const clearReloadMarker = serializeTabUpdates(async tabId => {

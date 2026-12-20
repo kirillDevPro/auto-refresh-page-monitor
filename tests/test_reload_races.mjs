@@ -115,6 +115,13 @@ for (const recovery of [false, true]) {
         stopped(id);
         assert.equal(reloads.some(r => r.id === id), false);
     });
+    await check(recovery ? 208 : 209, kind + ' yields to navigation before the reload request', async id => {
+        await interleave(id, () => fire(id, recovery),
+            () => chrome.tabs.onUpdated.fire(id, { status: 'loading' }, tabs.get(id)));
+        assert.equal(reloads.some(r => r.id === id), false);
+        assert.ok(!local['tab_' + id].isAutoRefresh);
+        assert.ok(alarms.has(tabAlarmName(id)));
+    });
     await check(recovery ? 8 : 9, kind + ' checks the live URL after asynchronous work', async id => {
         chrome.storage.local.set = async data => {
             await set(data);
