@@ -16,6 +16,7 @@ import {
 } from './lifecycle.js';
 
 import { initializeStateManagement } from './state.js';
+import { noteBrowserStartup, noteExtensionUpgrade } from './timerSession.js';
 
 import { updateIconBadge, initializeIconController } from './iconController.js';
 import { setupMessageHandler } from './messageHandler.js';
@@ -61,11 +62,15 @@ async function mainInitialize() {
 }
 
 chrome.runtime.onStartup.addListener(async () => {
+    noteBrowserStartup();
     console.log("Extension startup event.");
     await ensureInitialized().catch(error => console.warn('Startup will retry:', error?.message));
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
+    if (details.reason === 'update' && details.previousVersion && details.previousVersion !== chrome.runtime.getManifest().version) {
+        noteExtensionUpgrade();
+    }
     console.log("Extension installed or updated:", details.reason);
     // On install/update the service worker starts with a clean module scope, but the top-level
     // ensureInitialized() below may have already set bootstrapPromise, making this call a no-op

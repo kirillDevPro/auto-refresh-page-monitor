@@ -43,8 +43,8 @@ async function handleTabRemoved(tabId, info) {
 
     try {
         await Promise.all([
-            cleanupRefresher(tabId),
-            info && !info.isWindowClosing && syncTimerPositions(info.windowId)
+            info && !info.isWindowClosing && syncTimerPositions(info.windowId),
+            cleanupRefresher(tabId)
         ]);
     } catch (error) {
         console.warn(`cleanupRefresher failed for tab ${tabId}:`, error?.message);

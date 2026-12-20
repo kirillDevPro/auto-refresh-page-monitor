@@ -7,6 +7,18 @@ import { ensureGlobalSettingsLoaded, getGlobalAppSettings } from './settings.js'
 
 const SESSION_KEY = 'timerSessionReady';
 let preparation;
+let upgrading = false;
+let browserStarted = false;
+
+/** Only an in-place extension upgrade can reuse live ids from a legacy version. */
+export function noteExtensionUpgrade() {
+    upgrading = true;
+}
+
+/** Browser startup takes precedence if an extension update arrives at the same time. */
+export function noteBrowserStartup() {
+    browserStarted = true;
+}
 
 /** Only HTTP(S) pages can host a scheduled or restored timer. */
 export function isRefreshableUrl(url) {
@@ -99,21 +111,28 @@ async function remapTimers() {
     const candidates = await Promise.all(tabs.map(async tab => ({
         id: tab.id, restore: hasTimers ? await timerIdentity(tab) : null
     })));
+    const manual = getGlobalAppSettings().autoRestoreTimers !== false;
+    const inPlaceUpgrade = upgrading && !browserStarted;
     for (const tab of candidates) {
         const existing = states[`tab_${tab.id}`];
-        // An extension update can clear session storage while ids and alarms
-        // survive. Keep those live timers, including legacy ones without a key.
-        if (existing && (existing.restore === undefined || existing.restore?.hash === tab.restore?.hash)) {
+        const legacy = inPlaceUpgrade && existing?.restore === undefined;
+        const matches = tab.restore && (legacy || existing?.restore?.hash === tab.restore.hash);
+        if (existing?.isActive && matches && (manual || existing.isScheduled || inPlaceUpgrade)) {
             expired.delete(tab.id);
         } else if (tab.restore) {
             available.push(tab);
         }
     }
-    if (!expired.size) return;
-    const manual = getGlobalAppSettings().autoRestoreTimers !== false;
     const records = Array.from(expired, id => states[`tab_${id}`])
         .filter(state => state?.isActive && state.restore?.hash && (manual || state.isScheduled));
     const updates = matchTimers(records, available);
+    // Stopped timers keep their preferences on extension reload, but a reused
+    // id must remain available for an exact match from a different source.
+    for (const { id } of candidates) {
+        const key = `tab_${id}`;
+        if (states[key] && !states[key].isActive && !updates[key]) expired.delete(id);
+    }
+    if (!expired.size) return;
     const obsolete = new Set();
     for (const id of expired) {
         obsolete.add(tabAlarmName(id));

@@ -106,8 +106,6 @@ try {
     await start(14, 'to-private');
     await start(15, 'rule-override');
     await start(16, 'unchanged');
-    await start(17, 'removed-rule');
-    local.tab_17.isScheduled = true;
     await start(18, 'moved-between-windows');
     await check('a timer moved between windows tracks the new position', async () => {
         const moved = tabs.get(18);
@@ -118,6 +116,65 @@ try {
         assert.equal(local.tab_18.restore.windowId, 2);
         assert.equal(local.tab_18.restore.index, 0);
     });
+    await check('two quick moves keep all shifted positions in order', async () => {
+        for (const id of [19, 20, 21]) await start(id, 'move-burst');
+        const writing = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const { set } = chrome.storage.local;
+        chrome.storage.local.set = async data => {
+            if (data.tab_19) {
+                writing.resolve();
+                await release.promise;
+            }
+            return set(data);
+        };
+        try {
+            tabs.get(19).index = 20;
+            tabs.get(20).index = 19;
+            const first = chrome.tabs.onMoved.fire(19, { windowId: 1, fromIndex: 19, toIndex: 20 });
+            await writing.promise;
+            tabs.get(19).index = 21;
+            tabs.get(21).index = 20;
+            const second = chrome.tabs.onMoved.fire(19, { windowId: 1, fromIndex: 20, toIndex: 21 });
+            release.resolve();
+            await Promise.all([first, second]);
+            assert.deepEqual([19, 20, 21].map(id => local['tab_' + id].restore.index), [21, 19, 20]);
+        } finally {
+            chrome.storage.local.set = set;
+        }
+    });
+    await check('startup cannot overwrite an intervening URL change on a later tab', async () => {
+        await start(22, 'old');
+        await pauseRefreshForTab(22);
+        const writing = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const { set } = chrome.storage.local;
+        chrome.storage.local.set = async data => {
+            if (data.tab_1) {
+                writing.resolve();
+                await release.promise;
+            }
+            return set(data);
+        };
+        try {
+            const startup = reapplyTimersOnStartup();
+            await writing.promise;
+            const latest = open(22, 'new');
+            await chrome.tabs.onUpdated.fire(22, { url: latest.url }, latest);
+            const hash = local.tab_22.restore.hash;
+            release.resolve();
+            await startup;
+            assert.equal(local.tab_22.restore.hash, hash);
+        } finally {
+            release.resolve();
+            chrome.storage.local.set = set;
+        }
+    });
+    local.globalLists.scheduledRefreshes = [rule, { ...rule, url: base + 'removed-rule' }];
+    await loadGlobalSettings();
+    await applyScheduledRefreshIfNeeded(17, open(17, 'removed-rule').url);
+    assert.ok(local.tab_17.isScheduled);
+    local.globalLists.scheduledRefreshes = [rule];
     local.tab_1_recovery = { count: 2, nextAt: Date.now() };
     local.tab_1_loadStartedAt = Date.now();
     alarms.set(recoverAlarmName(1), { name: recoverAlarmName(1) });

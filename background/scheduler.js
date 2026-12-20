@@ -16,6 +16,7 @@ import { isRefreshInFlight } from './inFlightTabs.js';
 import { tabAlarmName, clampInterval } from './constants.js';
 import { readSchedulePattern, matchesSchedulePattern } from '../shared/schedulePattern.js';
 import { ensureTimerSession, isRefreshableUrl, timerIdentity } from './timerSession.js';
+import { isTabNotFoundError } from './actionUtils.js';
 
 export { isRefreshableUrl };
 
@@ -51,6 +52,17 @@ export function initializeScheduler(dependencies) {
 export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, { startup, tab, urlChanged } = {}) => {
     if (isTabClosed(tabId)) return;
     const currentTabSettings = await getTabState(tabId);
+    // Earlier tabs can take time to restore. A navigation or move received
+    // since the initial query must win over that old startup snapshot.
+    if (startup && (currentTabSettings.isActive || getGlobalAppSettings().scheduledRefreshes?.length)) {
+        try {
+            tab = await chrome.tabs.get(tabId);
+        } catch (error) {
+            if (isTabNotFoundError(error)) return;
+            throw error;
+        }
+        url = tab.url || tab.pendingUrl;
+    }
     // Keep the address current on SPA transitions and backfill legacy timers
     // on upgrade. Ordinary reloads and rule rechecks reuse the stored key.
     let addressChanged = false;
@@ -62,7 +74,9 @@ export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, u
         currentTabSettings.restore = restore;
     }
     if (currentTabSettings.isActive && !currentTabSettings.isScheduled) {
-        if (startup && getGlobalAppSettings().autoRestoreTimers !== false) {
+        // The session boundary already removed opted-out timers. A worker
+        // wakeup or an in-place upgrade must keep a live session running.
+        if (startup) {
             await restoreManualTimer(tabId, url, currentTabSettings);
         } else if (addressChanged) {
             await updateTabStorageAndState(tabId, currentTabSettings);

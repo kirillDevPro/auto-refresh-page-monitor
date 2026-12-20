@@ -174,20 +174,22 @@ const updateTimerPosition = serializeTabUpdates(async (tabId, positions) => {
  * A cold worker gets the current positions from the startup scan.
  */
 export async function syncTimerPositions(windowId, from = 0, to = Infinity, attachedId) {
-    const affected = [];
+    // A previous move or start may still be writing its position. Include
+    // queued tabs even when their old cached index is outside this range.
+    const affected = new Set(tabUpdates.keys());
     for (const [key, { restore }] of Object.entries(activeTabRefreshers)) {
         if (!restore) continue;
         if (Number(key) === attachedId || (restore.windowId === windowId && restore.index >= from && restore.index <= to)) {
-            affected.push(Number(key));
+            affected.add(Number(key));
         }
     }
-    if (!affected.length) return;
+    if (!affected.size) return;
     const positions = chrome.tabs.query({ windowId }).then(tabs => new Map(
         tabs.map(tab => [tab.id, { windowId, index: tab.index }])
     ));
     try {
         // Observe the query immediately even if a tab's update queue is busy.
-        await Promise.all([positions, ...affected.map(id => updateTimerPosition(id, positions))]);
+        await Promise.all([positions, ...Array.from(affected, id => updateTimerPosition(id, positions))]);
     } catch (error) {
         console.warn('Failed to update timer positions:', error.message);
     }

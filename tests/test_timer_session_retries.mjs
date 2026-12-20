@@ -12,10 +12,11 @@ let passed = 0;
 let failed = 0;
 let reads = 0;
 let session;
+let workerNumber = 0;
 
 /** Start a fresh worker without resetting persistent storage. */
 async function worker() {
-    return (await import('../background/timerSession.js?worker=' + (passed + failed) + '-' + reads)).ensureTimerSession;
+    return (await import('../background/timerSession.js?worker=' + (++workerNumber))).ensureTimerSession;
 }
 
 function tab(id, index, page = url, windowId = 1) {
@@ -111,17 +112,66 @@ await check('ambiguous positions across windows and changed fragments never matc
     assert.equal(alarms.size, 0);
 });
 
+await check('a reused id with idle preferences cannot block an active exact match', async () => {
+    await save(1, 0, url, true);
+    local.tab_1.remainingTimeOnPause = 22;
+    local.tab_2 = { isActive: false, jitterMode: 'off' };
+    local.tab_2_recovery = { count: 1 };
+    local.tab_3 = { isActive: false, refreshMode: 'hard' };
+    tabs.set(2, tab(2, 0));
+    tabs.set(3, tab(3, 1, url + '-elsewhere'));
+    await (await worker())();
+    assert.ok(local.tab_2.isActive && local.tab_2.isPaused);
+    assert.equal(local.tab_2_remainingTime, 22);
+    assert.equal(local.tab_2_recovery, undefined);
+    assert.equal(local.tab_1, undefined);
+    assert.equal(local.tab_3.refreshMode, 'hard');
+});
+
 await check('disabling auto-restore leaves scheduled pauses but drops manual timers', async () => {
     await save(1, 0);
     await save(2, 1, url + '-rule', true);
     local.tab_2.isScheduled = true;
+    await save(5, 2, url + '-same');
+    await save(6, 3, url + '-paused', true);
     sync.globalSettings.autoRestoreTimers = false;
     await loadGlobalSettings();
     tabs.set(3, tab(3, 0));
     tabs.set(4, tab(4, 1, url + '-rule'));
+    tabs.set(5, tab(5, 2, url + '-same'));
+    tabs.set(6, tab(6, 3, url + '-paused'));
     await (await worker())();
     assert.ok(!local.tab_3 && !local.tab_1);
     assert.ok(local.tab_4.isPaused && local.tab_4.isScheduled);
+    assert.ok(!local.tab_5 && !local.tab_6 && !alarms.has(tabAlarmName(5)));
+});
+
+await check('a reused id without a usable identity cannot restore a timer', async () => {
+    local.tab_1 = { isActive: true, interval: 60, restore: null };
+    local.tab_2 = { isActive: true, interval: 45 };
+    tabs.set(1, { ...tab(1, 0), incognito: true });
+    tabs.set(2, tab(2, 1));
+    await (await worker())();
+    assert.ok(!local.tab_1 && !local.tab_2);
+});
+
+await check('an in-place version upgrade can backfill a live legacy timer', async () => {
+    local.tab_1 = { isActive: true, isPaused: true, interval: 60 };
+    tabs.set(1, tab(1, 0));
+    const upgrade = await import('../background/timerSession.js?upgrade');
+    upgrade.noteExtensionUpgrade();
+    await upgrade.ensureTimerSession();
+    assert.ok(local.tab_1.isActive && local.tab_1.isPaused);
+});
+
+await check('an upgrade during a browser restart cannot claim a legacy id', async () => {
+    local.tab_1 = { isActive: true, isPaused: false, interval: 60 };
+    tabs.set(1, tab(1, 0));
+    const startup = await import('../background/timerSession.js?upgrade-at-startup');
+    startup.noteBrowserStartup();
+    startup.noteExtensionUpgrade();
+    await startup.ensureTimerSession();
+    assert.ok(!local.tab_1);
 });
 
 await check('one scan per browser session, no history reads or later transfer on worker wake', async () => {
