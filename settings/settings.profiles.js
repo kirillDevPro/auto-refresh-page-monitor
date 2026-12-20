@@ -15,6 +15,18 @@ function isPercent(value) {
     return Number.isFinite(value) && value >= 0 && value <= 100;
 }
 
+/**
+ * Old profiles could match a literal prefix of a web scheme, including
+ * the empty prefix. Preserve that spelling without allowing arbitrary
+ * invalid URLs ending in a wildcard or changing the new-rule editor.
+ */
+function isProfilePattern(pattern) {
+    if (isValidSchedulePattern(pattern)) return true;
+    if (typeof pattern !== 'string' || !pattern.endsWith('*')) return false;
+    const prefix = pattern.slice(0, -1);
+    return ['http://', 'https://'].some(scheme => scheme.startsWith(prefix));
+}
+
 /** Older exports may omit individual mode settings, which inherit global defaults. */
 function validRules(rules) {
     if (!Array.isArray(rules) || rules.length > MAX_SCHEDULES) return false;
@@ -22,7 +34,7 @@ function validRules(rules) {
     for (const rule of rules) {
         if (typeof rule?.id !== 'string' || !rule.id.trim() || ids.has(rule.id)) return false;
         ids.add(rule.id);
-        if (!isValidSchedulePattern(rule.url) || !isValidScheduleInterval(rule.interval) ||
+        if (!isProfilePattern(rule.url) || !isValidScheduleInterval(rule.interval) ||
             typeof rule.enabled !== 'boolean') return false;
         if (rule.jitterPercent !== undefined && !isPercent(rule.jitterPercent)) return false;
         for (const [key, modes] of [['refreshMode', REFRESH_MODES], ['jitterMode', JITTER_MODES], ['recoverMode', RECOVER_MODES]]) {

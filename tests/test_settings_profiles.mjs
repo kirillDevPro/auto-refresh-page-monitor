@@ -6,6 +6,8 @@ import { setupProfileHandlers } from '../settings/settings.profiles.js';
 import { MAX_SCHEDULES } from '../settings/settings.scheduledRefreshes.js';
 import { getCurrentLanguage } from '../settings/chromeI18n.js';
 import { setupUrlRulesHandlers } from '../settings/settings.urlRules.js';
+import { isValidSchedulePattern } from '../settings/scheduleUtils.js';
+import { matchesSchedulePattern, readSchedulePattern } from '../shared/schedulePattern.js';
 
 const fileInput = new Element();
 const rule = { id: '1', url: 'old.test/path*', interval: 60, enabled: true, recoverMode: 'on' };
@@ -69,8 +71,30 @@ for (const [key, value] of Object.entries({
     });
 }
 
+for (const url of ['*', 'http*', 'https*', 'http://*', 'https://*']) {
+    await check('round trip a legacy URL prefix ' + url, async () => {
+        const existing = { ...rule, url, recoverMode: 'default' };
+        local.globalLists.scheduledRefreshes = [existing];
+        await loadGlobalSettings();
+        const exported = getGlobalSettings();
+        local.globalLists.scheduledRefreshes = [];
+        await loadGlobalSettings();
+        granted = true;
+        await upload(exported);
+        assert.deepEqual(local.globalLists.scheduledRefreshes, [existing]);
+        assert.ok(notices.some(s => s.includes('profile_imported')));
+        assert.equal(isValidSchedulePattern(url), false, 'new editor input still requires a host');
+        const restored = readSchedulePattern(local.globalLists.scheduledRefreshes[0].url);
+        for (const target of ['http://example.test/', 'https://example.test/']) {
+            assert.equal(matchesSchedulePattern(target, restored), target.startsWith(url.slice(0, -1)));
+        }
+    });
+}
+
 const invalidRules = [
     null, { ...rule, id: '' }, { ...rule, url: 'bad input' }, { ...rule, url: 2 },
+    { ...rule, url: 'bad input*' }, { ...rule, url: 'ftp://*' }, { ...rule, url: 'not-a-web-prefix*' },
+    { ...rule, url: '*', interval: 0 }, { ...rule, url: 'http*', enabled: 1 },
     { ...rule, enabled: 'false' }, { ...rule, interval: 29 }, { ...rule, interval: 86401 },
     { ...rule, interval: 30.5 }, { ...rule, interval: '60' }, { ...rule, jitterMode: 'yes' },
     { ...rule, recoverMode: false }, { ...rule, refreshMode: 'forced' }, { ...rule, jitterPercent: 101 }
