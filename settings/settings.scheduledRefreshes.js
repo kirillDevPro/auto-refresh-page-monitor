@@ -174,12 +174,18 @@ function validateScheduleData(data, excludeId, list = getGlobalSettings('schedul
 /** Another options page may have changed the list since the dialog validated its fields. */
 function saveRule(data, id = null) {
     return saveScheduledRefreshes(rules => {
-        const error = validateScheduleData(data, id, rules);
+        const existing = id === null ? null : rules.find(item => item.id === id);
+        if (id !== null && !existing) {
+            showToast(t('settings_save_error'), 'error');
+            return null;
+        }
+        const candidate = { ...existing, ...data };
+        const error = validateScheduleData(candidate, id, rules);
         if (error) {
             showToast(error, 'error');
             return null;
         }
-        if (id !== null) return rules.map(rule => rule.id === id ? { ...rule, ...data } : rule);
+        if (existing) return rules.map(rule => rule === existing ? candidate : rule);
         let nextId = Date.now();
         while (rules.some(rule => rule.id === String(nextId))) nextId++;
         return [...rules, { ...data, id: String(nextId) }];
@@ -219,21 +225,24 @@ async function openEditScheduleModal(id) {
     const item = (currentSettings.scheduledRefreshes || []).find(i => i.id === id);
     if (!item) return;
 
+    const initial = {
+        url: item.url,
+        interval: item.interval,
+        enabled: item.enabled,
+        refreshMode: item.refreshMode || 'default',
+        jitterMode: item.jitterMode || 'default',
+        recoverMode: item.recoverMode || 'default',
+    };
     const result = await openScheduleModal({
         isEdit: true,
-        initial: {
-            url: item.url,
-            interval: item.interval,
-            enabled: item.enabled,
-            refreshMode: item.refreshMode || 'default',
-            jitterMode: item.jitterMode || 'default',
-            recoverMode: item.recoverMode || 'default',
-        },
+        initial,
         validate: (data) => validateScheduleData(data, id),
     });
     if (!result) return;
 
-    if (await saveRule(result, id)) {
+    // Keep unrelated fields changed in another page while this dialog was open.
+    const changes = Object.fromEntries(Object.entries(result).filter(([key, value]) => initial[key] !== value));
+    if (Object.keys(changes).length && await saveRule(changes, id)) {
         refreshAfterMutation();
     }
 }

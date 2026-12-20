@@ -8,6 +8,7 @@
 import { setLanguage, getCurrentLanguage, showLanguageChangeNotification, isSupportedLanguage, t } from './chromeI18n.js';
 import { showToast } from './modal.js';
 import { confirmAndRequestWebNavigation, hasWebNavigationPermission } from './permissions.js';
+import { withSettingsLock } from '../shared/settingsLock.js';
 
 /**
  * Fresh installs use these values. Existing users keep the migration
@@ -136,10 +137,10 @@ async function readAndApplyGlobalSettings(
     // rule lists in local.globalLists (sync is limited to 8KB per item). Merge both parts.
     // Let the worker own migration. Reading the legacy lists here avoids a
     // second writer racing an options save or a concurrent worker bootstrap.
-    const [syncData, localData] = await Promise.all([
+    const [syncData, localData] = await withSettingsLock(() => Promise.all([
         chrome.storage.sync.get('globalSettings'),
         chrome.storage.local.get('globalLists')
-    ]);
+    ]));
     const syncPart = syncData.globalSettings || {};
     const listsPart = localData.globalLists || pickKeys(syncPart, LOCAL_KEYS);
     globalSettings = {
@@ -229,7 +230,7 @@ async function readAndApplyGlobalSettings(
  */
 export function saveAndApplyGlobalSettings(changes) {
     const patch = structuredClone(pickGlobalSettings(changes));
-    return enqueueSettings(() => persistSettings(patch));
+    return enqueueSettings(() => withSettingsLock(() => persistSettings(patch)));
 }
 
 /**
@@ -238,7 +239,7 @@ export function saveAndApplyGlobalSettings(changes) {
  * @returns {Promise<boolean>}
  */
 export function saveScheduledRefreshes(edit) {
-    return enqueueSettings(() => persistSettings({}, edit));
+    return enqueueSettings(() => withSettingsLock(() => persistSettings({}, edit)));
 }
 
 /** Read the local lists, falling back to the legacy sync copy until migration. */

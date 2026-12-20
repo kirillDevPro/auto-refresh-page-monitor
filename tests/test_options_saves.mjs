@@ -198,6 +198,47 @@ await check('corrupt entries cannot block edits to an otherwise valid rule', asy
     assert.deepEqual(getGlobalSettings('scheduledRefreshes'), [{ ...rule, enabled: false }]);
 });
 
+await check('a second Save can restore the value from before a pending write', async () => {
+    const gate = Promise.withResolvers();
+    const write = chrome.storage.local.set;
+    chrome.storage.local.set = async data => { await gate.promise; await write(data); };
+    deny.value = 'new';
+    const first = urlButton.click();
+    await settle();
+    deny.value = 'old';
+    const second = urlButton.click();
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(local.globalLists.blacklist, ['old']);
+    assert.equal(deny.value, 'old');
+});
+
+await check('two independent pages cannot clobber each other during a list update', async () => {
+    const other = await import('../settings/settings.global.js?other');
+    let tail = Promise.resolve();
+    const calls = new Set();
+    const locks = { request(name, operation) {
+        calls.add(name);
+        const run = tail.then(operation);
+        tail = run.catch(() => {});
+        return run;
+    } };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks } });
+    try {
+        await Promise.all([
+            saveAndApplyGlobalSettings({ blacklist: ['page-A'] }),
+            other.saveAndApplyGlobalSettings({ whitelist: ['page-B'] })
+        ]);
+        assert.deepEqual(local.globalLists.blacklist, ['page-A']);
+        assert.deepEqual(local.globalLists.whitelist, ['page-B']);
+        assert.equal(calls.size, 1);
+    } finally {
+        if (original) Object.defineProperty(globalThis, 'navigator', original);
+        else delete globalThis.navigator;
+    }
+});
+
 await check('a preference reload preserves a draft in the URL editor', async () => {
     deny.value = 'draft';
     sync.globalSettings.theme = 'light';

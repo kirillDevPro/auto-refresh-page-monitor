@@ -7,6 +7,7 @@
  * smart pause is a global-only flag read directly by the alarm handler.
  */
 import { DEFAULT_JITTER_PERCENT, MAX_JITTER_PERCENT } from './constants.js';
+import { withSettingsLock } from '../shared/settingsLock.js';
 
 /**
  * Build a fresh default global-settings object with newly allocated arrays.
@@ -85,7 +86,7 @@ export function isGlobalSettingsLoaded() {
 export function loadGlobalSettings() {
     if (!pendingLoad) {
         changesDuringLoad = {};
-        pendingLoad = readGlobalSettings().finally(() => {
+        pendingLoad = withSettingsLock(readGlobalSettings).finally(() => {
             pendingLoad = null;
             changesDuringLoad = null;
         });

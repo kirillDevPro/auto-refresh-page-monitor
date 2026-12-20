@@ -15,17 +15,21 @@ import { t } from './chromeI18n.js';
  */
 export function setupUrlRulesHandlers(saveUrlPatternsButton, whitelistUrlsTextarea, blacklistUrlsTextarea) {
     if (saveUrlPatternsButton && whitelistUrlsTextarea && blacklistUrlsTextarea) {
+        let pending = {};
         saveUrlPatternsButton.addEventListener('click', async () => {
             const fields = { whitelist: whitelistUrlsTextarea, blacklist: blacklistUrlsTextarea };
             const patch = {};
             const submitted = {};
             for (const [key, input] of Object.entries(fields)) {
-                if (input.value !== input.defaultValue) {
+                if (input.value !== input.defaultValue || key in pending) {
                     submitted[key] = input.value;
                     patch[key] = input.value.split('\n').map(s => s.trim()).filter(Boolean);
                 }
             }
-            if (Object.keys(patch).length && !await saveAndApplyGlobalSettings(patch)) return;
+            pending = submitted;
+            const saved = !Object.keys(patch).length || await saveAndApplyGlobalSettings(patch);
+            if (pending === submitted) pending = {};
+            if (!saved) return;
             for (const [key, lines] of Object.entries(patch)) {
                 const input = fields[key];
                 input.defaultValue = lines.join('\n');
