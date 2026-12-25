@@ -1,5 +1,6 @@
 // statisticsCollector.js - Module for collecting extension usage statistics
 import { STORAGE_QUOTA_BYTES } from './constants.js';
+import { localDayKey } from '../shared/dayKey.js';
 
 // Retention windows for auto-cleanup of old statistics data
 const RETENTION_DAYS_DEFAULT = 90;     // normal cleanup run on every save
@@ -89,7 +90,7 @@ export class StatisticsCollector {
      */
     _applyRefresh(stats, { url, interval, success, timestamp }) {
         const date = new Date(timestamp);
-        const today = date.toISOString().split('T')[0];
+        const today = localDayKey(date);
         const intervalMs = interval * 1000;
         const outcome = success ? 'successfulRefreshes' : 'failedRefreshes';
 
@@ -148,7 +149,8 @@ export class StatisticsCollector {
         // 1. Filter the daily records
         const filteredDaily = {};
         Object.keys(allStats.daily).forEach(dateKey => {
-            if (new Date(dateKey).getTime() >= cutoffTimestamp) {
+            // Without a zone suffix the key is parsed as local midnight, matching localDayKey.
+            if (new Date(`${dateKey}T00:00`).getTime() >= cutoffTimestamp) {
                 filteredDaily[dateKey] = allStats.daily[dateKey];
             }
         });
@@ -312,7 +314,7 @@ export class StatisticsCollector {
     _cleanupOlderThan(stats, retentionDays) {
         const cutoffDate = new Date();
         cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
-        const cutoffKey = cutoffDate.toISOString().split('T')[0];
+        const cutoffKey = localDayKey(cutoffDate);
         const cutoffTimestamp = cutoffDate.getTime();
 
         // Delete old daily data
