@@ -313,7 +313,10 @@ const claimRecovery = serializeTabUpdates(async (tabId, isCurrent) => {
     const record = await getRecoveryRecord(tabId);
     if (!(record.count > 0)) return;
     record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
-    if (await setRecoveryRecord(tabId, record, isCurrent)) return record;
+    if (!await setRecoveryRecord(tabId, record, isCurrent)) return;
+    // A marker left by the load this retry replaces must not count against the retry.
+    await clearLoadMarker(tabId);
+    return record;
 });
 
 /**
@@ -470,13 +473,15 @@ async function checkTabLoad(tab, now, timeoutMs) {
     if (!settings || !settings.isActive || settings.isPaused) return;
     if (!resolveRecoverMode(settings.recoverMode)) return;
 
+    if (await chrome.alarms.get(recoverAlarmName(tab.id))) return; // The next retry is already scheduled.
     const record = await getRecoveryRecord(tab.id);
-    if ((record.count || 0) > 0) {
+    const startedAt = await readLoadStart(tab.id);
+    if ((record.count || 0) > 0 && !startedAt) {
         // Recovery already underway. Re-issue a recovery reload whose one-shot alarm was lost to
         // a worker restart (nextAt passed, no alarm); otherwise leave it to the webNavigation
-        // events and do not start a fresh stuck attempt on this tab.
-        if (record.nextAt && record.nextAt <= now &&
-            !(await chrome.alarms.get(recoverAlarmName(tab.id)))) {
+        // events. Once the retry has committed, its marker shows that it was not lost: a hanging
+        // retry then counts as the next failure below, so the backoff keeps growing.
+        if (record.nextAt && record.nextAt <= now) {
             if (logActivityFunc) {
                 logActivityFunc(tab.id, `Auto-recovery: re-issuing a recovery reload lost to a worker restart: ${tab.url}`);
             }
@@ -485,7 +490,6 @@ async function checkTabLoad(tab, now, timeoutMs) {
         return;
     }
 
-    const startedAt = await readLoadStart(tab.id);
     if (!startedAt || (now - startedAt) < timeoutMs) return;
 
     if (logActivityFunc) {
@@ -502,11 +506,11 @@ async function checkTabLoad(tab, now, timeoutMs) {
  *      one-shot alarm was lost, most likely because the MV3 service worker was killed between the alarm
  *      firing and the reload, so re-issue the reload. This is what makes the persisted nextAt load-bearing
  *      and prevents a failed tab from staying broken forever after a worker restart.
- *   2. Fresh stuck-load detection: a tab with NO recovery yet (count 0) whose main-frame load committed
- *      but never completed/errored within STUCK_LOAD_TIMEOUT_SECONDS is treated as hung and recovered.
- * A tab with a recovery already underway (count > 0) is never given a fresh stuck attempt; the
- * onCompleted/onErrorOccurred events drive its remaining attempts, so the sweep can't pile a second
- * recovery onto a reload that is still loading. No-op when the webNavigation permission is absent.
+ *   2. Stuck-load detection: a main-frame load, including a retry, that committed but never
+ *      completed/errored within STUCK_LOAD_TIMEOUT_SECONDS is treated as hung and recovered at the
+ *      next backoff step.
+ * A retry that committed recently is left alone, so the sweep can't pile a second recovery onto a
+ * reload that is still loading. No-op when the webNavigation permission is absent.
  * @returns {Promise<void>}
  */
 export async function checkStuckLoads() {
