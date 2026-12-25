@@ -9,8 +9,10 @@ All notable changes to Auto Refresh | Page Monitor are documented here. This pro
   slow page before it finished loading.
 - The "today" numbers on the Statistics page follow your local calendar day instead of the UTC day. Days
   recorded before this update keep their old boundary.
-- On narrow windows the rules in Current Schedules show their URL again, and Edit and Delete stay within
-  reach in every language.
+- On narrow windows the rules in Current Schedules show their URL and full refresh mode, and Edit and
+  Delete stay within reach in every language.
+- On phone-width windows the tab names at the top of Settings are no longer cut off. The bar scrolls
+  sideways instead.
 
 ## 2.9.2
 - On narrow windows the Detailed Statistics table scrolls sideways instead of cutting off its last
