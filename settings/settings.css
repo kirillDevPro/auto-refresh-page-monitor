@@ -1621,6 +1621,8 @@ body.dark-theme .privacy-card-points li::before {
         padding: 10px 16px;
         font-size: 0.8125rem;
         white-space: nowrap;
+        /* Keep the whole label and let the bar scroll instead. */
+        flex-shrink: 0;
     }
 
     .tab-content {
