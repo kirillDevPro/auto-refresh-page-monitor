@@ -4,6 +4,7 @@ import { showToast, showConfirm } from './modal.js';
 import { formatIntervalShort } from './timeFormat.js';
 import { t, getCurrentLanguage } from './chromeI18n.js';
 import { escapeHtml } from './htmlUtils.js';
+import { localDayKey } from '../shared/dayKey.js';
 
 /**
  * Returns the active UI language as a BCP-47 locale tag.
@@ -467,7 +468,7 @@ async function resetStatistics() {
  * @returns {object} Summary fields used by the render functions.
  */
 function calculateSummaryStatistics(data) {
-    const today = new Date().toISOString().split('T')[0];
+    const today = localDayKey();
     const todayStats = data.daily[today] || { refreshes: 0, activeTime: 0, urls: {} };
 
     // Return only the fields that renderGeneralStats/renderChanges actually read.
