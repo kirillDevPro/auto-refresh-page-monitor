@@ -3,6 +3,15 @@
 All notable changes to Auto Refresh | Page Monitor are documented here. This project follows
 [semantic versioning](https://semver.org/).
 
+## 2.9.3
+- Auto-recover backs off as described when a page keeps hanging: after about 30 seconds, then 1, 2, 5,
+  10 and 30 minutes. It used to reload such a page about once a minute, which could also interrupt a
+  slow page before it finished loading.
+- The "today" numbers on the Statistics page follow your local calendar day instead of the UTC day. Days
+  recorded before this update keep their old boundary.
+- On narrow windows the rules in Current Schedules show their URL again, and Edit and Delete stay within
+  reach in every language.
+
 ## 2.9.2
 - On narrow windows the Detailed Statistics table scrolls sideways instead of cutting off its last
   column, so Success Rate stays reachable and the column headers stay readable.
