@@ -1650,6 +1650,11 @@ body.dark-theme .privacy-card-points li::before {
         flex-basis: 200px;
     }
 
+    /* A label longer than the row wraps instead of being cut off (pl "Twarde (...)"). */
+    .scheduled-item-details .meta > span {
+        white-space: normal;
+    }
+
     .scheduled-item-actions {
         flex-shrink: 1;
         flex-wrap: wrap;
