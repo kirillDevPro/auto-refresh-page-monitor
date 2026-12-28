@@ -172,7 +172,7 @@ async function applyTabUpdate(tabId, changeInfo, tab) {
         // is preparing storage must run after this earlier navigation.
         const reconciliation = applyScheduledRefreshIfNeededFunc?.(tabId, tab.url, {
             tab, urlChanged: !!changeInfo.url, navigation: complete ? 'tabComplete' : 'tabNavigation',
-            verifySnapshot: !isTimerSessionReady()
+            verifySnapshot: !isTimerSessionReady(), isNewPage: complete && isNewPage
         });
         // Reserve both queue positions before yielding to a later resume.
         if (complete) return handleTabComplete(tabId, reconciliation, loadCounts.get(tabId) || 0);

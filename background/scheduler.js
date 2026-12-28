@@ -50,14 +50,14 @@ export function initializeScheduler(dependencies) {
  * @returns {Promise<void|false>} False when a stale navigation must be discarded.
  */
 export const applyScheduledRefreshIfNeeded = serializeTabUpdates(async (tabId, url, options = {}) => {
-    const { startup, urlChanged, navigation, verifySnapshot } = options;
+    const { startup, urlChanged, navigation, verifySnapshot, isNewPage } = options;
     let { tab } = options;
     if (isTabClosed(tabId)) return false;
     if (navigation && !await ensureGlobalSettingsLoaded(navigation)) return false;
     const currentTabSettings = await getTabState(tabId);
-    // A worker wakeup is not a new navigation. A stop that already ran in
-    // this queue wins until the page navigates or the rules are reapplied.
-    if (startup && currentTabSettings.stoppedByUser) return;
+    // A worker wakeup or a frame load is not a new navigation. A stop that already
+    // ran in this queue wins until the page navigates or the rules are reapplied.
+    if (currentTabSettings.stoppedByUser && (startup || (isNewPage && !urlChanged && !await isNewPage(tabId)))) return;
     // Earlier tabs can take time to restore. A navigation or move received
     // since the initial query must win over that old startup snapshot.
     if (verifySnapshot || (startup && (currentTabSettings.isActive || getGlobalAppSettings().scheduledRefreshes?.length))) {

@@ -1,6 +1,6 @@
 /** Controls can wake the worker before Chrome has armed the transferred timers. */
 import assert from 'node:assert/strict';
-import { tabs, alarms, local, sync } from './fixtures/worker.mjs';
+import { tabs, alarms, local, sync, popups } from './fixtures/worker.mjs';
 import { tabAlarmName } from '../background/constants.js';
 import { initializeCommands } from '../background/commands.js';
 import { initializeStateManagement } from '../background/state.js';
@@ -128,6 +128,7 @@ try {
             assert.ok(!alarms.has(tabAlarmName(id)));
             await reapplyTimersOnStartup();
             assert.equal(local['tab_' + id].isActive, false);
+            popups.delete(id); // a new page
             await chrome.tabs.onUpdated.fire(id, { status: 'complete' }, tabs.get(id));
             assert.equal(local['tab_' + id].isScheduled, true);
             assert.ok(alarms.has(tabAlarmName(id)));
