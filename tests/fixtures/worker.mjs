@@ -40,6 +40,7 @@ export const tabs = new Map();
 export const alarms = new Map();
 export const reloads = [];
 export const badges = new Map();
+export const popups = new Map(); // per-tab popups, delete an entry to commit a new page
 
 globalThis.chrome = {
     storage: { local: storageArea(local), sync: storageArea(sync), onChanged: event() },
@@ -67,7 +68,9 @@ globalThis.chrome = {
     },
     action: {
         async setIcon() {}, async setTitle() {}, async setBadgeBackgroundColor() {},
-        async setBadgeText({ tabId, text }) { badges.set(tabId, text); }
+        async setBadgeText({ tabId, text }) { badges.set(tabId, text); },
+        async getPopup({ tabId }) { return 'chrome-extension://test/' + (popups.get(tabId) ?? 'popup/popup.html'); },
+        async setPopup({ tabId, popup }) { popups.set(tabId, popup); }
     },
     windows: { async get(id) { return { id, focused: true }; } },
     idle: { async queryState() { return 'idle'; } },
