@@ -3,6 +3,13 @@
 All notable changes to Auto Refresh | Page Monitor are documented here. This project follows
 [semantic versioning](https://semver.org/).
 
+## 2.9.4
+- Pages that keep loading an embedded frame, such as an ad or a widget, or keep changing their own address
+  are refreshed on time. Each of these loads used to restart the countdown like a manual reload, so a page
+  that did it more often than the interval was never refreshed.
+- Stop lasts on a tab with a schedule rule even if frames keep loading in the page. The timer used to come
+  back by itself. Reloading the page or opening another one still applies the rule again.
+
 ## 2.9.3
 - Auto-recover backs off as described when a page keeps hanging: after about 30 seconds, then 1, 2, 5,
   10 and 30 minutes. It used to reload such a page about once a minute, which could also interrupt a
