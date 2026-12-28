@@ -15,6 +15,11 @@ import { isTimerSessionReady, restoredPageUrl } from './timerSession.js';
 // Injected from scheduler.js via initializeTabLifecycleHandlers — avoids a circular import.
 let applyScheduledRefreshIfNeededFunc;
 
+// The regular popup. Its fragment, which the popup ignores, marks a page as seen.
+const POPUP = 'popup/popup.html';
+const SEEN_PAGE_POPUP = `${POPUP}#seen`;
+const loadCounts = new Map(); // tabId -> number of 'loading' events
+
 /**
  * Wire up the chrome.tabs lifecycle listeners and capture injected dependencies.
  * @param {{applyScheduledRefreshIfNeeded: function(number, string): Promise<void>}} dependencies
@@ -40,6 +45,7 @@ export function initializeTabLifecycleHandlers(dependencies) {
 async function handleTabRemoved(tabId, info) {
     // Mark tab as closed IMMEDIATELY to prevent race conditions with intervals
     markTabAsClosed(tabId);
+    loadCounts.delete(tabId);
 
     try {
         await Promise.all([
@@ -52,18 +58,53 @@ async function handleTabRemoved(tabId, info) {
 }
 
 /**
+ * Tell a newly loaded page from an embedded frame load or an in-page address
+ * change. tabs.onUpdated reports the same loading/complete pair for all of
+ * them, but Chrome drops per-tab action values only when the main frame
+ * commits a new document. A missing marker therefore means a new page.
+ * @param {number} tabId - The tab that reported a completed load.
+ * @returns {Promise<boolean>} True for an unmarked page, or if unknown.
+ */
+async function isNewPage(tabId) {
+    try {
+        return !(await chrome.action.getPopup({ tabId })).endsWith(SEEN_PAGE_POPUP);
+    } catch (error) {
+        if (!isTabNotFoundError(error)) console.warn(`Page check failed for tab ${tabId}:`, error.message);
+        return true;
+    }
+}
+
+/**
+ * Mark a page once its load has been applied. Another load may have started
+ * since, and the marker could then hide a page that has not completed yet.
+ * Leave the tab unmarked in that case, so that the next completion counts.
+ * Call from the tab queue, no completion can see a marker that is taken back.
+ * @param {number} tabId - The tab whose load was applied.
+ * @param {number} loads - Its load count when the completion arrived.
+ */
+async function markPageSeen(tabId, loads) {
+    const current = () => (loadCounts.get(tabId) || 0) === loads;
+    if (!current()) return;
+    await chrome.action.setPopup({ tabId, popup: SEEN_PAGE_POPUP });
+    if (!current()) await chrome.action.setPopup({ tabId, popup: POPUP });
+}
+
+/**
  * Apply a completed navigation to the latest tab state after the scheduler
  * and any intervening controls finish updating it.
  * @param {number} tabId - The tab whose page completed.
+ * @param {Promise<void|false>} reconciliation - The scheduler's pass over this event.
+ * @param {number} loads - The tab's load count when the event arrived.
  */
-const handleTabComplete = serializeTabUpdates(async (tabId, reconciliation) => {
+const handleTabComplete = serializeTabUpdates(async (tabId, reconciliation, loads) => {
     if (await reconciliation === false) return;
     if (isTabClosed(tabId)) return;
+    const newPage = await isNewPage(tabId);
     const currentSettings = await getTabState(tabId);
 
     if (currentSettings && currentSettings.isActive && !currentSettings.isPaused) {
         const alarmName = currentSettings.alarmName || tabAlarmName(tabId);
-        if (!currentSettings.isAutoRefresh) {
+        if (newPage && !currentSettings.isAutoRefresh) {
             // A manual refresh resets the countdown to the actual jittered alarm time.
             await scheduleTabRefresh(alarmName, currentSettings.interval, currentSettings.jitterMode, { jitterPercent: currentSettings.jitterPercent });
         }
@@ -86,12 +127,14 @@ const handleTabComplete = serializeTabUpdates(async (tabId, reconciliation) => {
             console.warn(`Badge update failed for tab ${tabId}:`, err.message)
         );
     }
+    if (newPage) await markPageSeen(tabId, loads);
 });
 
 /**
  * chrome.tabs.onUpdated handler. Re-applies scheduled refresh rules and syncs the
  * icon/badge across navigation events: full loads ('complete') re-apply rules and
- * reset the manual-refresh timer (auto-refreshes only clear the isAutoRefresh flag);
+ * reset the timer when the user loaded a page (auto-refreshes only clear the
+ * isAutoRefresh flag, embedded frames and address changes keep the countdown);
  * SPA History-API navigation (changeInfo.url, no 'complete') re-evaluates scheduled
  * rules against the new URL; 'loading' retires missed reloads. "Tab not found"
  * errors are swallowed since cleanup is owned by onRemoved.
@@ -104,6 +147,7 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
     const navigating = loading || changeInfo.status === 'complete';
     if (!navigating && !changeInfo.url) return;
     const finish = navigating ? beginTabNavigation(tabId) : null;
+    if (loading) loadCounts.set(tabId, (loadCounts.get(tabId) || 0) + 1);
     try {
         // Enqueue the load first, without delaying this URL behind a
         // subsequent navigation. The scheduler uses the same per-tab queue.
@@ -131,7 +175,7 @@ async function applyTabUpdate(tabId, changeInfo, tab) {
             verifySnapshot: !isTimerSessionReady()
         });
         // Reserve both queue positions before yielding to a later resume.
-        if (complete) return handleTabComplete(tabId, reconciliation);
+        if (complete) return handleTabComplete(tabId, reconciliation, loadCounts.get(tabId) || 0);
         if (await reconciliation === false) return;
     }
 
