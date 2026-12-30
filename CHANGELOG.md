@@ -3,6 +3,10 @@
 All notable changes to Auto Refresh | Page Monitor are documented here. This project follows
 [semantic versioning](https://semver.org/).
 
+## 2.9.5
+- Auto-recover also backs off when the server accepts a retry but never answers it: after about 30 seconds,
+  then 1, 2, 5, 10 and 30 minutes. It used to reload such a page about once a minute.
+
 ## 2.9.4
 - Pages that keep loading an embedded frame, such as an ad or a widget, or keep changing their own address
   are refreshed on time. Each of these loads used to restart the countdown like a manual reload, so a page
