@@ -67,7 +67,8 @@ const NON_RETRYABLE_ERRORS = new Set([
 ]);
 
 /**
- * Storage key for a tab's recovery retry record ({count, nextAt?}).
+ * Storage key for a tab's recovery retry record ({count, nextAt?, issued?}). `issued` marks a retry
+ * whose reload Chrome has accepted, so a tab that still loads at nextAt is waiting for that request.
  * @param {number} tabId
  * @returns {string}
  */
@@ -103,7 +104,7 @@ function isRecoverableError(error) {
 /**
  * Read a tab's recovery retry record, defaulting to {count: 0} when absent or on error.
  * @param {number} tabId
- * @returns {Promise<{count: number, nextAt?: number}>}
+ * @returns {Promise<{count: number, nextAt?: number, issued?: boolean}>}
  */
 async function getRecoveryRecord(tabId) {
     try {
@@ -143,7 +144,7 @@ function trackRecovery(operation) {
  * Persist a retry before arming its one-shot. Retry a transient storage error
  * once so a single failure cannot leave an unrecognizable alarm.
  * @param {number} tabId
- * @param {{count: number, nextAt?: number}} record
+ * @param {{count: number, nextAt?: number, issued?: boolean}} record
  * @param {Function} isCurrent - Whether the failed load is still current.
  * @returns {Promise<boolean>} False if the load completed during the write.
  */
@@ -201,20 +202,21 @@ async function resetRecovery(tabId) {
  * retrying at the last step (every 30 min) until a successful load resets the record.
  * @param {number} tabId
  * @param {string} url - the URL whose load failed (for the activity log)
- * @param {string} reason - the net::ERR_* code or 'stuck-load'
- * @param {number} [observedStart] - Load marker observed by the stuck-load sweep.
+ * @param {string} reason - the net::ERR_* code, 'stuck-load' or 'no-response'
+ * @param {{startedAt?: number, nextAt?: number}} [observed] - Load marker and retry deadline seen by the sweep.
  * @returns {Promise<void>}
  */
-const registerFailure = trackRecovery(serializeTabUpdates(async (tabId, isCurrent, url, reason, observedStart) => {
+const registerFailure = trackRecovery(serializeTabUpdates(async (tabId, isCurrent, url, reason, observed) => {
     if (!isCurrent() || !await ensureGlobalSettingsLoaded('navigationError')) return;
     const settings = await getTabState(tabId);
     if (!settings.isActive || settings.isPaused || !resolveRecoverMode(settings.recoverMode)) return;
-    if (observedStart !== undefined) {
-        // A new navigation may have replaced the marker since the sweep
+    if (observed) {
+        // The load may have been answered, finished or replaced since the sweep
         // took its snapshot. Compare inside the same queue as recordLoadStart.
         const key = loadStartedKey(tabId);
         const live = await chrome.storage.local.get(key);
-        if (live[key] !== observedStart || !isCurrent()) return;
+        const { nextAt } = await getRecoveryRecord(tabId);
+        if (live[key] !== observed.startedAt || nextAt !== observed.nextAt || !isCurrent()) return;
     }
     if (!isAllowedByUrlRules(url)) {
         await resetRecovery(tabId);
@@ -313,10 +315,18 @@ const claimRecovery = serializeTabUpdates(async (tabId, isCurrent) => {
     const record = await getRecoveryRecord(tabId);
     if (!(record.count > 0)) return;
     record.nextAt = Date.now() + STUCK_LOAD_TIMEOUT_SECONDS * 1000;
+    delete record.issued;
     if (!await setRecoveryRecord(tabId, record, isCurrent)) return;
     // A marker left by the load this retry replaces must not count against the retry.
     await clearLoadMarker(tabId);
     return record;
+});
+
+/** Record that Chrome accepted the reload, unless the page has already completed or failed. */
+const markRetryIssued = serializeTabUpdates(async (tabId, isCurrent, { count, nextAt }) => {
+    const live = await getRecoveryRecord(tabId);
+    if (live.count !== count || live.nextAt !== nextAt) return;
+    await setRecoveryRecord(tabId, { count, nextAt, issued: true }, isCurrent);
 });
 
 /**
@@ -357,6 +367,8 @@ const doRecoveryReloadImpl = trackRecovery(async (tabId, isCurrent) => {
         }
         // Never hold the state queue while Chrome reloads the page.
         await chrome.tabs.reload(tabId, { bypassCache: true });
+        // Without the mark an unanswered retry is only issued once more.
+        await markRetryIssued(tabId, isCurrent, record).catch(() => {});
         if (!isReloadCancelled(tabId)) {
             await updateIcon(tabId, 'updated');
             setTimeout(() => {
@@ -482,6 +494,12 @@ async function checkTabLoad(tab, now, timeoutMs) {
         // events. Once the retry has committed, its marker shows that it was not lost: a hanging
         // retry then counts as the next failure below, so the backoff keeps growing.
         if (record.nextAt && record.nextAt <= now) {
+            // A request the server never answers does not commit, so it leaves no marker either.
+            // The tab still loads past the deadline of an issued retry: count that as a failure too.
+            if (record.issued && tab.status === 'loading') {
+                await registerFailure(tab.id, tab.url, 'no-response', { startedAt, nextAt: record.nextAt });
+                return;
+            }
             if (logActivityFunc) {
                 logActivityFunc(tab.id, `Auto-recovery: re-issuing a recovery reload lost to a worker restart: ${tab.url}`);
             }
@@ -495,7 +513,7 @@ async function checkTabLoad(tab, now, timeoutMs) {
     if (logActivityFunc) {
         logActivityFunc(tab.id, `Auto-recovery: load appears stuck (>${STUCK_LOAD_TIMEOUT_SECONDS}s): ${tab.url}`);
     }
-    await registerFailure(tab.id, tab.url, 'stuck-load', startedAt);
+    await registerFailure(tab.id, tab.url, 'stuck-load', { startedAt, nextAt: record.nextAt });
 }
 
 /**
@@ -508,7 +526,7 @@ async function checkTabLoad(tab, now, timeoutMs) {
  *      and prevents a failed tab from staying broken forever after a worker restart.
  *   2. Stuck-load detection: a main-frame load, including a retry, that committed but never
  *      completed/errored within STUCK_LOAD_TIMEOUT_SECONDS is treated as hung and recovered at the
- *      next backoff step.
+ *      next backoff step. So is a retry the server has not answered within that time.
  * A retry that committed recently is left alone, so the sweep can't pile a second recovery onto a
  * reload that is still loading. No-op when the webNavigation permission is absent.
  * @returns {Promise<void>}
